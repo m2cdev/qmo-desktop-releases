@@ -22,6 +22,13 @@ on:
       notes:
         description: "One line: what changed"
         required: true
+      macos_runner:
+        description: "Hosted macOS runner for the signed build"
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-15-intel
 
 permissions:
   contents: write
@@ -58,7 +65,7 @@ jobs:
 
   mac:
     needs: check
-    runs-on: macos-15
+    runs-on: ${{ inputs.macos_runner }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
