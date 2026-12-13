@@ -2,7 +2,8 @@
 # Focuses TextEdit (another app) and presses Cmd+Option+K at OS level through System Events, then reports the
 # front app and the TCC grants the runner image has. Used by native-check.yml phase 2.
 open -a TextEdit; sleep 4
-osascript -e 'tell application "TextEdit" to activate' -e 'tell application "TextEdit" to make new document' 2>&1; echo "activate exit=$?"
+# Activate only: "make new document" waits on TextEdit's first-launch Open panel and times out (-1712).
+osascript -e 'with timeout of 15 seconds' -e 'tell application "TextEdit" to activate' -e 'end timeout' 2>&1; echo "activate exit=$?"
 sleep 1
 echo "front app: $(osascript -e 'tell application "System Events" to get name of first application process whose frontmost is true' 2>&1)"
 osascript -e 'tell application "System Events" to keystroke "k" using {command down, option down}' 2>&1; echo "keystroke exit=$?"

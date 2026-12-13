@@ -144,6 +144,34 @@ async function phase1() {
   const bgVisible = t.controlOutsideBubble && isMagenta(t.controlOutsideBubble)
   check("bubble: on the real compositor the corners show the window behind and the Q mark covers it", bgVisible && t.clearRatio >= 0.9 && t.solidRatio >= 0.9, { clearShowsBackground: t.clearShowsBackground, markHidesBackground: t.markHidesBackground, corner: t.cornerPixel, control: t.controlOutsideBubble, osShot: t.osShot, desktopCapturer: t.desktopCapturer, error: t.error })
 
+  // Controls: is it the bubble, or any transparent Electron window on this machine? Two plain transparent windows with a
+  // small white dot (one with the bubble's own options), each over its own magenta window; pixels away from the dot
+  // should be magenta.
+  try {
+    const gpu = { status: app.getGPUFeatureStatus(), info: await app.getGPUInfo("basic").then((g) => ({ gpuDevice: g.gpuDevice, auxAttributes: g.auxAttributes && { glRenderer: g.auxAttributes.glRenderer, glVendor: g.auxAttributes.glVendor } })).catch((e) => String(e)) }
+    log("gpu", gpu); res.gpu = gpu
+    const html = "data:text/html,<html style='background:transparent'><body style='margin:0;background:transparent'><div style='position:absolute;left:24px;top:24px;width:16px;height:16px;border-radius:8px;background:white'></div></body></html>"
+    const ctl = {}
+    for (const [name, x, extra] of [["plain", 520, {}], ["bubbleOptions", 700, { resizable: false, alwaysOnTop: true, skipTaskbar: true, fullscreenable: false, hasShadow: false, focusable: false, ...(WIN ? { type: "toolbar" } : {}) }]]) {
+      const back = new BrowserWindow({ x: x - 40, y: 260, width: 144, height: 144, frame: false, show: false, focusable: false, skipTaskbar: true, backgroundColor: "#FF00FF", hasShadow: false })
+      await back.loadURL("data:text/html,<body style='margin:0;background:%23FF00FF'></body>"); back.showInactive()
+      const w = new BrowserWindow({ x, y: 300, width: 64, height: 64, frame: false, transparent: true, backgroundColor: "#00000000", show: false, ...extra })
+      await w.loadURL(html); w.showInactive(); w.moveTop(); if (extra.alwaysOnTop) w.setAlwaysOnTop(true, "floating")
+      ctl[name] = { win: w, back }
+    }
+    await wait(2000)
+    const shot = osShot("control-transparent-windows")
+    if (shot.img) {
+      const { width: iw } = shot.img.getSize(), ib = shot.img.toBitmap(), d = screen.getPrimaryDisplay(), sx = iw / d.bounds.width
+      const pts = [[10, 10], [32, 8], [8, 32], [54, 54], [32, 54], [20, 44]]
+      const out = {}
+      for (const [name, { win: w }] of Object.entries(ctl)) { const b = w.getBounds(); const ps = pts.map(([u, v]) => px(ib, iw, Math.round((b.x + u) * sx), Math.round((b.y + v) * sx))); out[name] = { magenta: `${ps.filter(isMagenta).length}/${ps.length}`, samples: ps.map((p) => `${p.r},${p.g},${p.b}`) } }
+      log("control transparent windows", out); res.controlTransparency = out
+      check("control: a plain transparent Electron window (no Qmo code) is see-through on this machine", out.plain.magenta === `${pts.length}/${pts.length}` && out.bubbleOptions.magenta === `${pts.length}/${pts.length}`, out)
+    } else check("control: a plain transparent Electron window (no Qmo code) is see-through on this machine", false, { error: "no OS screenshot", cmd: shot.cmd })
+    for (const { win: w, back } of Object.values(ctl)) { w.close(); back.close() }
+  } catch (e) { check("control: a plain transparent Electron window (no Qmo code) is see-through on this machine", false, String(e && e.stack || e)) }
+
   // ---- Resources: audio devices (app + OS), capture sources, content protection.
   const r = {}
   try { const s = await desktopCapturer.getSources({ types: ["window", "screen"], thumbnailSize: { width: 0, height: 0 } }); r.desktopCapturer = { count: s.length, screens: s.filter((x) => x.id.startsWith("screen")).length, windows: s.filter((x) => x.id.startsWith("window")).length, names: s.slice(0, 15).map((x) => `${x.id.split(":")[0]}: ${x.name}`) } } catch (e) { r.desktopCapturer = { error: String(e) } }
@@ -228,7 +256,7 @@ async function phase2() {
   // The workflow shell focuses TextEdit / Notepad and sends the keys at OS level, then writes KEYS_DONE.
   const n0 = fired.shortcut.length, t0 = fired.toggleToMain.length
   fs.writeFileSync(process.env.KEYS_READY, new Date().toISOString())
-  for (let t = 0; t < 90000 && !fs.existsSync(process.env.KEYS_DONE); t += 500) await wait(500)
+  for (let t = 0; t < 150000 && !fs.existsSync(process.env.KEYS_DONE); t += 500) await wait(500)
   await wait(1500)
   // Re-publish: the main window's own dialer may have published "inactive" since, which ignores the toggle (not the key).
   const keys = fs.existsSync(process.env.KEYS_LOG) ? fs.readFileSync(process.env.KEYS_LOG, "utf8").slice(0, 3000) : "no keys log"
