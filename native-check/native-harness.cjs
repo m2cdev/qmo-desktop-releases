@@ -144,7 +144,8 @@ async function phase1() {
   const bgVisible = t.controlOutsideBubble && isMagenta(t.controlOutsideBubble)
   check("bubble: on the real compositor the corners show the window behind and the Q mark covers it", bgVisible && t.clearRatio >= 0.9 && t.solidRatio >= 0.9, { clearShowsBackground: t.clearShowsBackground, markHidesBackground: t.markHidesBackground, corner: t.cornerPixel, control: t.controlOutsideBubble, osShot: t.osShot, desktopCapturer: t.desktopCapturer, error: t.error })
 
-  // Controls: is it the bubble, or any transparent Electron window on this machine? Two plain transparent windows with a
+  // Controls: is it the bubble, or any transparent Electron window on this machine? Two plain transparent windows (not
+  // resizable: Electron documents that a resizable transparent window may stop being transparent) with a
   // small white dot (one with the bubble's own options), each over its own magenta window; pixels away from the dot
   // should be magenta.
   try {
@@ -152,7 +153,7 @@ async function phase1() {
     log("gpu", gpu); res.gpu = gpu
     const html = "data:text/html,<html style='background:transparent'><body style='margin:0;background:transparent'><div style='position:absolute;left:24px;top:24px;width:16px;height:16px;border-radius:8px;background:white'></div></body></html>"
     const ctl = {}
-    for (const [name, x, extra] of [["plain", 520, {}], ["bubbleOptions", 700, { resizable: false, alwaysOnTop: true, skipTaskbar: true, fullscreenable: false, hasShadow: false, focusable: false, ...(WIN ? { type: "toolbar" } : {}) }]]) {
+    for (const [name, x, extra] of [["plain", 520, { resizable: false }], ["bubbleOptions", 700, { resizable: false, alwaysOnTop: true, skipTaskbar: true, fullscreenable: false, hasShadow: false, focusable: false, ...(WIN ? { type: "toolbar" } : {}) }]]) {
       const back = new BrowserWindow({ x: x - 40, y: 260, width: 144, height: 144, frame: false, show: false, focusable: false, skipTaskbar: true, backgroundColor: "#FF00FF", hasShadow: false })
       await back.loadURL("data:text/html,<body style='margin:0;background:%23FF00FF'></body>"); back.showInactive()
       const w = new BrowserWindow({ x, y: 300, width: 64, height: 64, frame: false, transparent: true, backgroundColor: "#00000000", show: false, ...extra })
