@@ -1,0 +1,107 @@
+# Native check: builds Qmo Desktop from source on a real Mac and a real Windows machine and runs the REAL built
+# main process (out/main/index.js) with its real bubble, coach panel, settings IPC and global shortcut, on the
+# real OS compositor and input stack. Sign-in is replayed (native-check/native-harness.cjs: a test user and the
+# answers in ext-check/fixture.json; no token or secret), and the app's server URLs point at a closed local port.
+#
+# Checks (result-<os>.json + screenshots in the native-check-<os> artifact):
+#   1. bubble transparency over a magenta window, read from an OS screenshot (screencapture / CopyFromScreen)
+#   2. custom Start / End call shortcut: set through IPC, persisted across quit + relaunch, registered, and fired
+#      by OS-level keys sent while TextEdit / Notepad has the focus
+#   3. manual mode: the full-width Start call button is visible and on screen, a click moves it to Connecting…
+#   4. audio input/output devices (app + OS listing), desktopCapturer sources, content protection
+#
+#   gh workflow run native-check.yml --repo m2cdev/qmo-desktop-releases [-f ref=<qmo-desktop ref>]
+
+name: native-check
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "qmo-desktop ref to build (default: 0.1.103, 2d9d24e)"
+        required: false
+        default: 2d9d24e150673fa88be882cf189201b4bf5310c2
+  pull_request:
+    paths: ["native-check/**", ".github/workflows/native-check.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      OUT: ${{ github.workspace }}/app/out
+      FIXTURE: ${{ github.workspace }}/check/ext-check/fixture.json
+      RESULT: ${{ github.workspace }}/result-${{ matrix.os }}.json
+      SHOTS: ${{ github.workspace }}/shots
+      USERDATA: ${{ github.workspace }}/userdata
+      KEYS_READY: ${{ github.workspace }}/keys-ready
+      KEYS_DONE: ${{ github.workspace }}/keys-done
+      KEYS_LOG: ${{ github.workspace }}/shots/keys-${{ matrix.os }}.txt
+      QMO_APP_URL: http://127.0.0.1:9
+      QMO_REALTIME_URL: ws://127.0.0.1:9
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: check
+      - uses: actions/checkout@v4
+        with:
+          repository: m2cdev/qmo-desktop
+          ref: ${{ inputs.ref || '2d9d24e150673fa88be882cf189201b4bf5310c2' }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          path: app
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+        working-directory: app
+      - run: npx electron-vite build
+        working-directory: app
+      - name: "Phase 1: bubble, resources, manual button, set the shortcut, quit"
+        shell: bash
+        working-directory: app
+        env:
+          PHASE: "1"
+        run: |
+          mkdir -p "$SHOTS"
+          npx electron "$GITHUB_WORKSPACE/check/native-check/native-harness.cjs" 2>&1 | tee "$SHOTS/phase1-${{ matrix.os }}.log" | grep -v "ERROR:\|Fontconfig" || true
+      - name: "Phase 2: relaunch, shortcut persisted, OS-level keys from another app"
+        shell: bash
+        working-directory: app
+        env:
+          PHASE: "2"
+        run: |
+          rm -f "$KEYS_READY" "$KEYS_DONE"
+          npx electron "$GITHUB_WORKSPACE/check/native-check/native-harness.cjs" > "$SHOTS/phase2-${{ matrix.os }}.log" 2>&1 &
+          pid=$!
+          for i in $(seq 1 240); do [ -f "$KEYS_READY" ] && break; sleep 0.5; done
+          echo "harness ready: $(cat "$KEYS_READY" 2>/dev/null || echo no)" >> "$KEYS_LOG"
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            bash "$GITHUB_WORKSPACE/check/native-check/send-keys-mac.sh" >> "$KEYS_LOG" 2>&1
+          else
+            powershell -NoProfile -ExecutionPolicy Bypass -File "$GITHUB_WORKSPACE/check/native-check/send-keys.ps1" >> "$KEYS_LOG" 2>&1
+          fi
+          sleep 2
+          touch "$KEYS_DONE"
+          wait $pid || true
+          grep -v "ERROR:\|Fontconfig" "$SHOTS/phase2-${{ matrix.os }}.log" || true
+          cat "$KEYS_LOG"
+      - name: Results
+        if: always()
+        shell: bash
+        run: node "$GITHUB_WORKSPACE/check/native-check/summary.cjs" "$RESULT" "${{ matrix.os }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-check-${{ matrix.os }}
+          path: |
+            result-${{ matrix.os }}.json
+            shots/
