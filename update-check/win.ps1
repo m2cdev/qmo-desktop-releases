@@ -1,0 +1,116 @@
+# Update check (test, not shipped): installs the RELEASED Qmo for Windows, points it at a local feed that offers
+# 99.0.0 (the same released installer), and checks the native "Restart to update" dialog:
+#   1. it appears once the download finished, always on top (FindWindow "Qmo update" + screenshot)
+#   2. Later (Escape) closes it and Qmo keeps running
+#   3. after a relaunch it appears again; Restart to update (Enter) quits Qmo, runs the installer and reopens Qmo
+# env: VERSION, REPO
+param([string]$Out)
+$ErrorActionPreference = 'Continue'
+New-Item -ItemType Directory -Force $Out | Out-Null
+$script:Fail = 0
+function Log($m) { $l = "[$(Get-Date -Format HH:mm:ss)] $m"; Write-Host $l; Add-Content "$Out\log.txt" $l }
+function Ok($m) { Log "PASS $m" }
+function Bad($m) { Log "FAIL $m"; $script:Fail = 1 }
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type -TypeDefinition @'
+using System; using System.Text; using System.Runtime.InteropServices;
+public class W {
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
+  [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
+  [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  public struct RECT { public int L, T, R, B; }
+  public static string Text(IntPtr h) { var s = new StringBuilder(256); GetWindowText(h, s, 256); return s.ToString(); }
+  public static string Fg() { return Text(GetForegroundWindow()); }
+}
+'@
+function Shot($n) {
+  $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+  $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+  $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+  $bmp.Save("$Out\$n.png"); Log "screenshot $n.png"
+}
+function Dialog { [W]::FindWindow($null, 'Qmo update') }
+function Describe {
+  $h = Dialog
+  if ($h -eq [IntPtr]::Zero) { return 'no dialog' }
+  $r = New-Object W+RECT; [W]::GetWindowRect($h, [ref]$r) | Out-Null
+  $owner = [W]::GetWindow($h, 4)
+  $topOwner = ([W]::GetWindowLong($owner, -20) -band 0x8) -ne 0
+  $top = ([W]::GetWindowLong($h, -20) -band 0x8) -ne 0
+  "dialog at $($r.L),$($r.T) $($r.R - $r.L)x$($r.B - $r.T), topmost=$top, owner='$([W]::Text($owner))' ownerTopmost=$topOwner, foreground='$([W]::Fg())'"
+}
+
+$base = "https://github.com/$env:REPO/releases/download/v$env:VERSION"
+$setup = "Qmo-$env:VERSION-win-x64-setup.exe"
+Invoke-WebRequest "$base/$setup" -OutFile "$env:RUNNER_TEMP\$setup"
+$size = (Get-Item "$env:RUNNER_TEMP\$setup").Length
+Start-Process "$env:RUNNER_TEMP\$setup" -ArgumentList '/S' -Wait
+Start-Sleep 3
+Get-Process Qmo -ErrorAction SilentlyContinue | Stop-Process -Force
+$exe = "$env:LOCALAPPDATA\Programs\Qmo\Qmo.exe"
+if (!(Test-Path $exe)) { Bad "installed at $exe"; exit 1 }
+Log "installed Qmo $((Get-Item $exe).VersionInfo.ProductVersion) at $exe, installer $size bytes, OS $([Environment]::OSVersion.VersionString)"
+
+$feed = "$env:RUNNER_TEMP\feed"; New-Item -ItemType Directory -Force $feed | Out-Null
+$json = '{"version":"99.0.0","notes":"Update check on a real runner.","mac":{"arm64":"' + "$base/Qmo-$env:VERSION-mac-arm64.zip" + '","x64":"' + "$base/Qmo-$env:VERSION-mac-x64.zip" + '"},"win":{"x64":"' + "$base/$setup" + '"}}'
+[IO.File]::WriteAllText("$feed\latest.json", $json)
+Start-Process python -ArgumentList '-m', 'http.server', '8765', '--bind', '127.0.0.1' -WorkingDirectory $feed -WindowStyle Hidden
+Start-Sleep 3
+try { Invoke-WebRequest 'http://127.0.0.1:8765/latest.json' -UseBasicParsing | Out-Null; Log 'feed up' } catch { Bad 'feed' }
+$env:QMO_RELEASES_URL = 'http://127.0.0.1:8765/latest.json'
+$sh = New-Object -ComObject WScript.Shell
+
+function Launch { Remove-Item "$env:TEMP\qmo-update-*" -Recurse -Force -ErrorAction SilentlyContinue; $p = Start-Process $exe -PassThru; Log "launched pid $($p.Id)"; $p.Id }
+function WaitDownload { for ($i = 1; $i -le 180; $i++) { $f = Get-ChildItem "$env:TEMP\qmo-update-*\$setup" -ErrorAction SilentlyContinue | Select-Object -First 1; if ($f -and $f.Length -eq $size) { Log "downloaded after ${i}s: $($f.FullName)"; return $true }; Start-Sleep 1 }; $false }
+function WaitDialog { for ($i = 1; $i -le 40; $i++) { if ((Dialog) -ne [IntPtr]::Zero) { Log "dialog after ${i}s"; return $true }; Start-Sleep 1 }; $false }
+function Press($keys) { $sh.AppActivate('Qmo update') | Out-Null; Start-Sleep -Milliseconds 600; Log "pressing $keys with foreground '$([W]::Fg())'"; $sh.SendKeys($keys) }
+function Alive($id) { $null -ne (Get-Process -Id $id -ErrorAction SilentlyContinue) }
+
+# 1. The dialog appears, on top
+$id = Launch
+if (!(WaitDownload)) { Bad 'update downloaded' }
+if (WaitDialog) { Ok 'native dialog shown' } else { Bad 'native dialog shown' }
+$d = Describe; Log $d
+if ($d -match 'topmost=True|ownerTopmost=True') { Ok 'dialog is always on top' } else { Bad 'dialog is always on top' }
+Start-Sleep 2
+Shot '1-dialog'
+# 2. Later
+Press '{ESC}'
+Start-Sleep 3
+if ((Dialog) -eq [IntPtr]::Zero) { Ok 'Later closes the dialog' } else { Bad 'Later closes the dialog' }
+if (Alive $id) { Ok 'Qmo keeps running after Later' } else { Bad 'Qmo keeps running after Later' }
+Shot '2-after-later'
+Start-Sleep 12
+if ((Dialog) -eq [IntPtr]::Zero) { Ok 'Later is not asked again right away (12 s)' } else { Bad 'Later is not asked again right away' }
+
+# 3. Relaunch, Restart to update
+Get-Process Qmo -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 3
+$created0 = (Get-Item $exe).CreationTimeUtc
+$old = Launch
+if (!(WaitDownload)) { Bad 'update downloaded (relaunch)' }
+if (WaitDialog) { Ok 'dialog shown again after relaunch' } else { Bad 'dialog shown again after relaunch' }
+Log (Describe)
+Shot '3-dialog-again'
+Press '~'
+$installer = $false
+for ($i = 1; $i -le 30; $i++) { if (Get-Process | Where-Object { $_.Path -like '*qmo-update-*' }) { $installer = $true }; if (!(Alive $old)) { break }; Start-Sleep 1 }
+if (!(Alive $old)) { Ok "Restart to update quits Qmo (${i}s)" } else { Bad 'Restart to update quits Qmo' }
+$new = $null
+for ($i = 1; $i -le 120; $i++) {
+  if (Get-Process | Where-Object { $_.Path -like '*qmo-update-*' }) { $installer = $true }
+  $new = Get-Process Qmo -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $old -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+  if ($new) { break }; Start-Sleep 1
+}
+if ($installer) { Ok 'the downloaded installer ran' } else { Log 'installer process not caught by the 1 s poll (it can finish in between)' }
+if ($new) { Ok "Qmo reopened on its own (pid $($new.Id), ${i}s)" } else { Bad 'Qmo reopened on its own' }
+$created1 = (Get-Item $exe).CreationTimeUtc
+Log "Qmo.exe created $created0 -> $created1, version $((Get-Item $exe).VersionInfo.ProductVersion)"
+if ($created1 -ne $created0) { Ok 'Qmo.exe reinstalled' } else { Log 'Qmo.exe creation time unchanged (NSIS may keep file times)' }
+Start-Sleep 8
+Shot '4-reopened'
+Log (Describe)
+Get-Process Qmo -ErrorAction SilentlyContinue | Stop-Process -Force
+exit $script:Fail
