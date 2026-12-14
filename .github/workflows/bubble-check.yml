@@ -15,9 +15,9 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: "qmo-desktop ref to build (default: 0.1.116, 8b8e0c2)"
+        description: "qmo-desktop ref to build (default: 0.1.117, ee61012)"
         required: false
-        default: 8b8e0c2bd7d6b6013ebb49a18bb29d4ae591e67e
+        default: ee61012bf74ac61503a8fbe7c7dbee4e75fb8a0b
       zoom_url:
         description: "Optional Zoom join link (https://zoom.us/j/<id>?pwd=...): run over the REAL Zoom app in that meeting instead of the stand-in. Use Zoom's own test meeting from zoom.us/test, never a customer call."
         required: false
@@ -59,7 +59,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: m2cdev/qmo-desktop
-          ref: ${{ inputs.ref || '8b8e0c2bd7d6b6013ebb49a18bb29d4ae591e67e' }}
+          ref: ${{ inputs.ref || 'ee61012bf74ac61503a8fbe7c7dbee4e75fb8a0b' }}
           ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
           path: app
       - uses: actions/setup-node@v4
