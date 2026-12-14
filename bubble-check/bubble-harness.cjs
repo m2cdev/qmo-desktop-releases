@@ -175,7 +175,8 @@ async function run() {
   check("new-card count clears on restore", (await inBubble("document.querySelectorAll('.bubble-unseen').length")) === 0)
   const topCard = await inCoach("(document.querySelector('.card b') || {}).textContent || null")
   check("latest card on top after restore", topCard === "Objection: we already use a dialer", topCard)
-  await wait(1200)
+  // A card that comes in after the restore, on camera: the coach keeps updating.
+  await card(main, "Close: confirm the invite email", "\"What's the best email for the calendar invite?\""); await wait(1800)
   await act("key coach"); await wait(2000)
   check("OS shortcut minimizes again", !win("coach.html").isVisible())
   await act("key coach"); await wait(2200)
@@ -198,12 +199,14 @@ async function run() {
   const m2 = meetingOnScreen(s, meetShot, [coach.getBounds(), ...(ZOOM ? [before] : []), win("bubble.html") ? win("bubble.html").getBounds() : { x: 0, y: 0, width: 0, height: 0 }])
   check(`screenshot: after the click the coach is on screen over the ${ZOOM ? "Zoom " : ""}meeting, which stays full screen (no Space switch)`, coach.isVisible() && cOn.ratio >= 0.6 && m2.ratio >= 0.8, { coach: cOn, meeting: m2, shot: s && s.file })
 
-  // The page under the coach ticks its "Listening" clock every 250 ms: a second screenshot must show it moved, or the
-  // rep is looking at a frozen frame from before minimizing (Windows 0.1.116 did exactly that).
-  await wait(1600)
+  // Is the restored coach drawn live, or a frozen frame from before minimizing (Windows 0.1.116 showed the old cards while
+  // the page under it updated)? A new card pushed now must show up on screen: it goes on top and moves the cards under
+  // it, thousands of pixels inside the coach. A frozen frame changes none; the ticking clock alone is a few dozen.
+  await card(main, "Pricing: per seat, monthly", "Ask how many reps would use it."); await wait(1800)
   const s2 = await shot("restored-live-check")
-  const cb2 = coach.getBounds(), live = regionChanged(s, s2, { x: cb2.x + 8, y: cb2.y + 40, width: cb2.width - 16, height: 110 })
-  check("restored coach is drawn live on screen (its clock moves between two OS screenshots, not a frozen frame)", !live.error && live.changed >= 20, live)
+  const cb2 = coach.getBounds(), live = regionChanged(s, s2, { x: cb2.x + 6, y: cb2.y + 6, width: cb2.width - 12, height: cb2.height - 12 })
+  const top2 = await inCoach("(document.querySelector('.card b') || {}).textContent || null")
+  check("restored coach is drawn live on screen: a card pushed after restore shows up in the OS screenshot (not a frozen frame)", !live.error && live.changed >= 1500 && top2 === "Pricing: per seat, monthly", { ...live, topCard: top2, shots: [s && s.file, s2 && s2.file] })
 
   // ---- Menu bar / tray.
   const tShown = trayItems()
