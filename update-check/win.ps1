@@ -47,16 +47,26 @@ $base = "https://github.com/$env:REPO/releases/download/v$env:VERSION"
 $setup = "Qmo-$env:VERSION-win-x64-setup.exe"
 Invoke-WebRequest "$base/$setup" -OutFile "$env:RUNNER_TEMP\$setup"
 $size = (Get-Item "$env:RUNNER_TEMP\$setup").Length
-Start-Process "$env:RUNNER_TEMP\$setup" -ArgumentList '/S' -Wait
+Unblock-File "$env:RUNNER_TEMP\$setup" -ErrorAction SilentlyContinue
+$ip = Start-Process "$env:RUNNER_TEMP\$setup" -ArgumentList '/S', '/currentuser' -Wait -PassThru
+Log "installer exit code $($ip.ExitCode), LOCALAPPDATA=$env:LOCALAPPDATA"
+foreach ($k in 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*') {
+  Get-ItemProperty $k -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like '*Qmo*' } | ForEach-Object { Log "uninstall entry '$($_.DisplayName)' $($_.DisplayVersion) at '$($_.InstallLocation)'" }
+}
 Start-Sleep 3
 Get-Process Qmo -ErrorAction SilentlyContinue | Stop-Process -Force
 # The per-user installer picks the folder (Programs\Qmo or Programs\qmo-desktop); find it instead of guessing.
 $exe = $null
 for ($i = 1; $i -le 60 -and !$exe; $i++) {
-  $exe = Get-ChildItem "$env:LOCALAPPDATA\Programs", "$env:ProgramFiles" -Filter Qmo.exe -Recurse -Depth 2 -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+  $exe = Get-ChildItem "$env:LOCALAPPDATA\Programs", "$env:ProgramFiles", "$env:LOCALAPPDATA" -Filter Qmo.exe -Recurse -Depth 3 -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
   if (!$exe) { Start-Sleep 1 }
 }
-if (!$exe) { Get-ChildItem "$env:LOCALAPPDATA\Programs" -ErrorAction SilentlyContinue | ForEach-Object { Log "Programs has $($_.Name)" }; Bad 'Qmo.exe installed'; exit 1 }
+if (!$exe) {
+  Get-ChildItem "$env:LOCALAPPDATA\Programs", "$env:LOCALAPPDATA" -ErrorAction SilentlyContinue | ForEach-Object { Log "has $($_.FullName)" }
+  Get-WinEvent -LogName Application -MaxEvents 15 -ErrorAction SilentlyContinue | ForEach-Object { Log "event $($_.ProviderName): $($_.Message -replace '\s+', ' ')" }
+  Bad 'Qmo.exe installed'; exit 1
+}
+Log "found $exe" 
 Log "installed Qmo $((Get-Item $exe).VersionInfo.ProductVersion) at $exe, installer $size bytes, OS $([Environment]::OSVersion.VersionString)"
 
 $feed = "$env:RUNNER_TEMP\feed"; New-Item -ItemType Directory -Force $feed | Out-Null
