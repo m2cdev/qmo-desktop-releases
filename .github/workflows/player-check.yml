@@ -1,0 +1,75 @@
+# Player check: builds Qmo Desktop from source on a real Mac and a real Windows machine and runs the REAL built main
+# process on the Recordings page: Meetings / Cold calls tabs, and the recording player's Full screen (button, Esc,
+# double-click) with the video playing, using trusted input events. Sign-in and recordings come from player-check/stub.cjs
+# on 127.0.0.1 (demo user, one synthetic meeting and one synthetic call); the video is player-check/clip.mp4.
+#
+#   gh workflow run player-check.yml --repo m2cdev/qmo-desktop-releases -f ref=<qmo-desktop ref>
+
+name: player-check
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "qmo-desktop ref to build"
+        required: false
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  player:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      OUT: ${{ github.workspace }}/app/out
+      CHECKDIR: ${{ github.workspace }}/check/player-check
+      RESULT: ${{ github.workspace }}/result-${{ matrix.os }}.json
+      SHOTS: ${{ github.workspace }}/shots
+      USERDATA: ${{ github.workspace }}/userdata
+      STUB: http://127.0.0.1:4799
+      QMO_APP_URL: http://127.0.0.1:4799
+      QMO_REALTIME_URL: ws://127.0.0.1:9
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: check
+      - uses: actions/checkout@v4
+        with:
+          repository: m2cdev/qmo-desktop
+          ref: ${{ inputs.ref || 'main' }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          path: app
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+        working-directory: app
+      - run: npx electron-vite build
+        working-directory: app
+      - name: Player check
+        shell: bash
+        working-directory: app
+        run: |
+          mkdir -p "$SHOTS"
+          node "$CHECKDIR/stub.cjs" > "$SHOTS/stub.log" 2>&1 &
+          sleep 2
+          npx electron "$CHECKDIR/harness.cjs" 2>&1 | tee "$SHOTS/harness-${{ matrix.os }}.log" | grep -v "ERROR:\|Fontconfig" || true
+      - name: Results
+        if: always()
+        shell: bash
+        run: node "$CHECKDIR/summary.cjs" "$RESULT" "${{ matrix.os }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: player-check-${{ matrix.os }}
+          path: |
+            result-${{ matrix.os }}.json
+            shots/
