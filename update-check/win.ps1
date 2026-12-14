@@ -32,7 +32,7 @@ function Shot($n) {
   $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
   $bmp.Save("$Out\$n.png"); Log "screenshot $n.png"
 }
-function Dialog { [W]::FindWindow($null, 'Qmo update') }
+function Dialog { [W]::FindWindow([NullString]::Value, 'Qmo update') }
 function Describe {
   $h = Dialog
   if ($h -eq [IntPtr]::Zero) { return 'no dialog' }
@@ -103,7 +103,7 @@ if ((Dialog) -eq [IntPtr]::Zero) { Ok 'Later is not asked again right away (12 s
 
 # 3. Relaunch, Restart to update
 Get-Process Qmo -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 3
-$created0 = (Get-Item $exe).CreationTimeUtc
+$created0 = (Get-Item $exe).LastWriteTimeUtc
 $old = Launch
 if (!(WaitDownload)) { Bad 'update downloaded (relaunch)' }
 if (WaitDialog) { Ok 'dialog shown again after relaunch' } else { Bad 'dialog shown again after relaunch' }
@@ -121,9 +121,9 @@ for ($i = 1; $i -le 120; $i++) {
 }
 if ($installer) { Ok 'the downloaded installer ran' } else { Log 'installer process not caught by the 1 s poll (it can finish in between)' }
 if ($new) { Ok "Qmo reopened on its own (pid $($new.Id), ${i}s)" } else { Bad 'Qmo reopened on its own' }
-$created1 = (Get-Item $exe).CreationTimeUtc
-Log "Qmo.exe created $created0 -> $created1, version $((Get-Item $exe).VersionInfo.ProductVersion)"
-if ($created1 -ne $created0) { Ok 'Qmo.exe reinstalled' } else { Log 'Qmo.exe creation time unchanged (NSIS may keep file times)' }
+$created1 = (Get-Item $exe).LastWriteTimeUtc
+Log "Qmo.exe written $created0 -> $created1, version $((Get-Item $exe).VersionInfo.ProductVersion)"
+if ($created1 -ne $created0) { Ok 'Qmo.exe reinstalled' } else { Log 'Qmo.exe write time unchanged (NSIS keeps file times)' }
 Start-Sleep 8
 Shot '4-reopened'
 Log (Describe)
