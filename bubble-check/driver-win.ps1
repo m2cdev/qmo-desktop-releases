@@ -1,0 +1,61 @@
+# OS input + capture for bubble-check on Windows, run by the workflow shell: the harness writes CMD\NNN.cmd
+# ("key coach", "click X Y", ... in physical pixels), this sends it with keybd_event / SetCursorPos + mouse_event
+# and writes CMD\NNN.done. Stops when CMD\stop appears.
+param([string]$Cmd)
+$ErrorActionPreference = 'Continue'
+New-Item -ItemType Directory -Force -Path $Cmd | Out-Null
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type -TypeDefinition @'
+using System; using System.Text; using System.Runtime.InteropServices;
+public class I {
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, uint d, UIntPtr e);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  public static string Fg() { var s = new StringBuilder(256); GetWindowText(GetForegroundWindow(), s, 256); return s.ToString(); }
+  public static void Keys(byte[] vks) { foreach (var v in vks) { keybd_event(v, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(30); } System.Threading.Thread.Sleep(60); for (int i = vks.Length - 1; i >= 0; i--) { keybd_event(vks[i], 0, 2, UIntPtr.Zero); System.Threading.Thread.Sleep(30); } }
+}
+'@
+[I]::SetProcessDPIAware() | Out-Null
+$rec = $null
+function Shot($file) {
+  $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+  $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+  $bmp.Save($file, [System.Drawing.Imaging.ImageFormat]::Png); $g.Dispose(); $bmp.Dispose(); "$($b.Width)x$($b.Height)"
+}
+while (-not (Test-Path (Join-Path $Cmd 'stop'))) {
+  foreach ($f in (Get-ChildItem -Path $Cmd -Filter '*.cmd' | Sort-Object Name)) {
+    $parts = (Get-Content $f.FullName -Raw).Trim() -split '\s+'
+    $verb = $parts[0]; $out = ''
+    try {
+      switch ($verb) {
+        'key' {
+          switch ($parts[1]) { 'coach' { [I]::Keys([byte[]](0x11, 0x10, 0x51)) } 'alt' { [I]::Keys([byte[]](0x11, 0x12, 0x4B)) } 'esc' { [I]::Keys([byte[]](0x1B)) } }
+          $out = "sent $($parts[1]); foreground='$([I]::Fg())'"
+        }
+        'click' { [I]::SetCursorPos([int]$parts[1], [int]$parts[2]) | Out-Null; Start-Sleep -Milliseconds 250; [I]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 90; [I]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); $out = 'clicked' }
+        'rclick' { [I]::SetCursorPos([int]$parts[1], [int]$parts[2]) | Out-Null; Start-Sleep -Milliseconds 250; [I]::mouse_event(8, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 90; [I]::mouse_event(16, 0, 0, 0, [UIntPtr]::Zero); $out = 'right clicked' }
+        'drag' {
+          $x1 = [int]$parts[1]; $y1 = [int]$parts[2]; $x2 = [int]$parts[3]; $y2 = [int]$parts[4]
+          [I]::SetCursorPos($x1, $y1) | Out-Null; Start-Sleep -Milliseconds 250; [I]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 120
+          for ($i = 1; $i -le 40; $i++) { [I]::SetCursorPos([int]($x1 + ($x2 - $x1) * $i / 40), [int]($y1 + ($y2 - $y1) * $i / 40)) | Out-Null; Start-Sleep -Milliseconds 14 }
+          Start-Sleep -Milliseconds 120; [I]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); $out = 'dragged'
+        }
+        'shot' { $out = Shot $parts[1] }
+        'rec-start' {
+          $ff = Get-Command ffmpeg -ErrorAction SilentlyContinue
+          if ($ff) { $rec = Start-Process -FilePath $ff.Source -ArgumentList @('-y', '-loglevel', 'error', '-f', 'gdigrab', '-framerate', '15', '-t', $parts[1], '-i', 'desktop', '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', $parts[2]) -PassThru -WindowStyle Hidden; $out = "recording pid $($rec.Id)" } else { $out = 'no ffmpeg on this runner' }
+        }
+        'rec-wait' { if ($rec) { $rec.WaitForExit(); $out = "recording done exit=$($rec.ExitCode) size=$((Get-Item $parts[1] -ErrorAction SilentlyContinue).Length)" } else { $out = 'no recording' } }
+        'front' { $out = [I]::Fg() }
+        default { $out = "unknown verb $verb" }
+      }
+    } catch { $out = "error: $_" }
+    Add-Content -Path (Join-Path $Cmd 'driver.log') -Value "$((Get-Date).ToUniversalTime().ToString('HH:mm:ss')) $($parts -join ' ') -> $out"
+    $done = $f.FullName -replace '\.cmd$', '.done'
+    Set-Content -Path "$done.tmp" -Value $out -NoNewline; Move-Item -Force "$done.tmp" $done; Remove-Item $f.FullName
+  }
+  Start-Sleep -Milliseconds 100
+}

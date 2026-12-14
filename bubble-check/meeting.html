@@ -1,0 +1,16 @@
+<!doctype html><html><head><meta charset=utf-8><title>Demo meeting</title><style>
+html,body{margin:0;height:100%;background:#1a1a1a;font-family:Arial,sans-serif;color:#fff;overflow:hidden}
+.top{height:44px;display:flex;align-items:center;padding:0 18px;background:#242424;font-size:14px;gap:12px}
+.top .dot{width:10px;height:10px;border-radius:50%;background:#3c3}.top .lbl{margin-left:auto;color:#aaa;font-size:12px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:10px;height:calc(100% - 44px - 72px);box-sizing:border-box}
+.tile{position:relative;border-radius:10px;overflow:hidden;background:#333}
+.tile video{width:100%;height:100%;object-fit:cover;filter:saturate(.6)}
+.tile span{position:absolute;left:12px;bottom:10px;background:rgba(0,0,0,.6);padding:4px 8px;border-radius:4px;font-size:13px}
+.bar{height:72px;background:#242424;display:flex;align-items:center;justify-content:center;gap:28px;font-size:12px;color:#ccc}
+.bar b{display:block;width:40px;height:40px;margin:0 auto 4px;border-radius:50%;background:#3a3a3a}.bar .end b{background:#e33}
+</style></head><body>
+<div class=top><span class=dot></span>Discovery call · Demo meeting<span class=lbl>Stand-in video meeting for a test recording (not a real Zoom call, nobody is on it)</span></div>
+<div class=grid><div class=tile><video id=a autoplay muted></video><span>Prospect (demo)</span></div><div class=tile><video id=b autoplay muted></video><span>You</span></div></div>
+<div class=bar><div><b></b>Mute</div><div><b></b>Video</div><div><b></b>Share</div><div><b></b>Chat</div><div class=end><b></b>Leave</div></div>
+<script>navigator.mediaDevices.getUserMedia({video:true}).then(s=>{a.srcObject=s;b.srcObject=s.clone()}).catch(()=>{})</script>
+</body></html>

@@ -1,0 +1,98 @@
+# Bubble check: builds Qmo Desktop from source on a real Mac and a real Windows machine and runs the REAL built main
+# process with its minimized-coach Q bubble over a full-screen meeting in another process. Keys, clicks and drags are
+# sent at OS level by the workflow shell; screenshots come from the OS; a short screen video is recorded.
+# Sign-in and the coach page come from bubble-check/stub.cjs on 127.0.0.1 (demo user, synthetic cards, no real call).
+#
+# Checks (result-<os>.json, screenshots and the video in the bubble-check-<os> artifact): shortcut minimize/restore,
+# Q pinned over full screen, new-card count, recording dot, coaching while minimized, real-mouse drag + saved place,
+# one click restores in place with the latest card, tray Show/Hide coach, configurable shortcut, (simulated) monitor gone.
+#
+#   gh workflow run bubble-check.yml --repo m2cdev/qmo-desktop-releases -f ref=<qmo-desktop ref>
+
+name: bubble-check
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "qmo-desktop ref to build (default: 0.1.116, 8b8e0c2)"
+        required: false
+        default: 8b8e0c2bd7d6b6013ebb49a18bb29d4ae591e67e
+  pull_request:
+    paths: ["bubble-check/**", ".github/workflows/bubble-check.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  bubble:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      OUT: ${{ github.workspace }}/app/out
+      CHECKDIR: ${{ github.workspace }}/check/bubble-check
+      RESULT: ${{ github.workspace }}/result-${{ matrix.os }}.json
+      SHOTS: ${{ github.workspace }}/shots
+      USERDATA: ${{ github.workspace }}/userdata
+      MEET_USERDATA: ${{ github.workspace }}/meet-userdata
+      CMD: ${{ github.workspace }}/cmd
+      STUB: http://127.0.0.1:4799
+      QMO_APP_URL: http://127.0.0.1:4799
+      QMO_REALTIME_URL: ws://127.0.0.1:9
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: check
+      - uses: actions/checkout@v4
+        with:
+          repository: m2cdev/qmo-desktop
+          ref: ${{ inputs.ref || '8b8e0c2bd7d6b6013ebb49a18bb29d4ae591e67e' }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          path: app
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+        working-directory: app
+      - run: npx electron-vite build
+        working-directory: app
+      - name: ffmpeg for the screen video (Windows)
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        run: choco install ffmpeg -y --no-progress
+      - name: Input tool (Mac)
+        if: runner.os == 'macOS'
+        run: swiftc -O "$CHECKDIR/input.swift" -o "$RUNNER_TEMP/qmo-input"
+      - name: Bubble check
+        shell: bash
+        working-directory: app
+        run: |
+          mkdir -p "$SHOTS" "$CMD"
+          node "$CHECKDIR/stub.cjs" > "$SHOTS/stub.log" 2>&1 &
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            bash "$CHECKDIR/driver-mac.sh" "$CMD" "$RUNNER_TEMP/qmo-input" &
+          else
+            export PATH="$PATH:/c/ProgramData/chocolatey/bin"
+            powershell -NoProfile -ExecutionPolicy Bypass -File "$CHECKDIR/driver-win.ps1" -Cmd "$(cygpath -w "$CMD")" &
+          fi
+          sleep 2
+          npx electron "$CHECKDIR/bubble-harness.cjs" 2>&1 | tee "$SHOTS/harness-${{ matrix.os }}.log" | grep -v "ERROR:\|Fontconfig" || true
+          touch "$CMD/stop"; sleep 1
+          cp "$CMD/driver.log" "$SHOTS/driver-${{ matrix.os }}.log" 2>/dev/null || true
+      - name: Results
+        if: always()
+        shell: bash
+        run: node "$CHECKDIR/summary.cjs" "$RESULT" "${{ matrix.os }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bubble-check-${{ matrix.os }}
+          path: |
+            result-${{ matrix.os }}.json
+            shots/
