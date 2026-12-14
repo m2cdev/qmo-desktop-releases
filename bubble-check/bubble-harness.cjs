@@ -96,6 +96,10 @@ async function run() {
   const main = await waitWin("index.html"); main?.hide()
   const u = await main.webContents.executeJavaScript("window.qmo.signIn()").catch((e) => String(e))
   check("signed in through the stand-in server (demo user, no token)", u && u.email === "demo@qmo.test", u && u.email)
+  // Qmo's "Hide the coach from screen share" (on by default) keeps the coach and the Q out of EVERY capture on macOS,
+  // screenshots and recordings included. Turned off for this run only, so the OS screenshots and the video can see them.
+  const hid = await main.webContents.executeJavaScript("window.qmo.coach.setHidden(false)").catch((e) => String(e))
+  log("hide from screen share turned off for the capture", hid)
   await main.webContents.executeJavaScript(`window.qmo.coach.show("meeting", "demo", true)`)
   let coach = await waitWin("coach.html")
   const area = screen.getPrimaryDisplay().workArea
