@@ -14,6 +14,11 @@ public class I {
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, uint d, UIntPtr e);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+  [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, Rt, B; }
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
+  public static string Rect(IntPtr h) { R r; GetWindowRect(h, out r); return r.L + "," + r.T + "," + r.Rt + "," + r.B; }
   public static string Fg() { var s = new StringBuilder(256); GetWindowText(GetForegroundWindow(), s, 256); return s.ToString(); }
   public static void Keys(byte[] vks) { foreach (var v in vks) { keybd_event(v, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(30); } System.Threading.Thread.Sleep(60); for (int i = vks.Length - 1; i >= 0; i--) { keybd_event(vks[i], 0, 2, UIntPtr.Zero); System.Threading.Thread.Sleep(30); } }
 }
@@ -49,6 +54,18 @@ while (-not (Test-Path (Join-Path $Cmd 'stop'))) {
           if ($ff) { $rec = Start-Process -FilePath $ff.Source -ArgumentList @('-y', '-loglevel', 'error', '-f', 'gdigrab', '-framerate', '15', '-t', $parts[1], '-i', 'desktop', '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', $parts[2]) -PassThru -WindowStyle Hidden; $out = "recording pid $($rec.Id)" } else { $out = 'no ffmpeg on this runner' }
         }
         'rec-wait' { if ($rec) { $rec.WaitForExit(); $out = "recording done exit=$($rec.ExitCode) size=$((Get-Item $parts[1] -ErrorAction SilentlyContinue).Length)" } else { $out = 'no recording' } }
+        'zoom-join' { Start-Process $env:ZOOMMTG; $out = "opened Zoom join link for meeting $($env:ZOOM_ID)" }
+        'zoom-full' {
+          $zw = Get-Process -Name Zoom -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match 'Meeting' } | Select-Object -First 1
+          if ($zw) { [I]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero); [I]::SetForegroundWindow($zw.MainWindowHandle) | Out-Null; [I]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero); Start-Sleep -Milliseconds 800; [I]::Keys([byte[]](0x12, 0x46)); $out = "Alt+F sent to '$($zw.MainWindowTitle)'; foreground='$([I]::Fg())'" } else { $out = "no Zoom meeting window: " + ((Get-Process -Name Zoom -ErrorAction SilentlyContinue | ForEach-Object { $_.MainWindowTitle }) -join '|') }
+        }
+        'zoom-state' {
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $fg = [I]::GetForegroundWindow(); $r = [I]::Rect($fg) -split ','
+          $titles = (Get-Process -Name Zoom -ErrorAction SilentlyContinue | ForEach-Object { $_.MainWindowTitle } | Where-Object { $_ }) -join '|'
+          $full = ([int]$r[0] -le 0 -and [int]$r[1] -le 0 -and [int]$r[2] -ge $b.Width -and [int]$r[3] -ge $b.Height)
+          $out = (@{ front = [I]::Fg(); windows = $titles; frontRect = ($r -join ','); screen = "$($b.Width)x$($b.Height)"; inMeeting = ($titles -match 'Meeting'); fullScreen = ($full -and ([I]::Fg() -match 'Zoom')) } | ConvertTo-Json -Compress)
+        }
+        'zoom-leave' { Stop-Process -Name Zoom -Force -ErrorAction SilentlyContinue; $out = 'quit Zoom' }
         'front' { $out = [I]::Fg() }
         default { $out = "unknown verb $verb" }
       }

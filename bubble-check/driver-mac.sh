@@ -19,6 +19,10 @@ while [ ! -f "$CMD/stop" ]; do
       shot) out=$(screencapture -x -m "$a1" 2>&1) ;;
       rec-start) screencapture -V "$a1" -k -x "$a2" > "$CMD/rec.log" 2>&1 & rec=$!; out="recording pid $rec" ;;
       rec-wait) [ -n "$rec" ] && wait "$rec"; out="recording done exit=$? $(ls -la "$a1" 2>&1)" ;;
+      zoom-join) out=$(open "$ZOOMMTG" 2>&1; echo "opened Zoom join link for meeting $ZOOM_ID") ;;
+      zoom-full) out=$(osascript -e 'tell application "zoom.us" to activate' -e 'delay 1.5' -e 'tell application "System Events" to tell process "zoom.us"' -e 'try' -e 'set value of attribute "AXFullScreen" of window "Zoom Meeting" to true' -e 'return "AXFullScreen set"' -e 'on error e' -e 'keystroke "f" using {command down, shift down}' -e 'return "cmd-shift-f sent: " & e' -e 'end try' -e 'end tell' 2>&1) ;;
+      zoom-state) out=$(osascript -e 'tell application "System Events"' -e 'set fr to name of first application process whose frontmost is true' -e 'set wn to {}' -e 'set fs to false' -e 'try' -e 'set wn to name of every window of process "zoom.us"' -e 'end try' -e 'try' -e 'set fs to value of attribute "AXFullScreen" of window "Zoom Meeting" of process "zoom.us"' -e 'end try' -e 'set AppleScript'"'"'s text item delimiters to "|"' -e 'return "{\"front\":\"" & fr & "\",\"windows\":\"" & (wn as text) & "\",\"inMeeting\":" & ((wn as text) contains "Zoom Meeting") & ",\"fullScreen\":" & fs & "}"' -e 'end tell' 2>&1) ;;
+      zoom-leave) out=$(osascript -e 'tell application "zoom.us" to quit' 2>&1; echo "quit Zoom") ;;
       front) out=$(osascript -e 'tell application "System Events" to get name of first application process whose frontmost is true' 2>&1) ;;
       *) out="unknown verb $verb" ;;
     esac
