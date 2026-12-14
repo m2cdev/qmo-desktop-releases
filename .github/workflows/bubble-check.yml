@@ -15,9 +15,9 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: "qmo-desktop ref to build (default: 0.1.114, 44faff9)"
+        description: "qmo-desktop ref to build (default: 0.1.115, 7bfebe7)"
         required: false
-        default: 44faff9c214af42e792395b6f4ca368906da8201
+        default: 7bfebe793bd5e4010c70f24ab28aa8c2409f44f3
   pull_request:
     paths: ["bubble-check/**", ".github/workflows/bubble-check.yml"]
 
@@ -50,7 +50,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: m2cdev/qmo-desktop
-          ref: ${{ inputs.ref || '44faff9c214af42e792395b6f4ca368906da8201' }}
+          ref: ${{ inputs.ref || '7bfebe793bd5e4010c70f24ab28aa8c2409f44f3' }}
           ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
           path: app
       - uses: actions/setup-node@v4
