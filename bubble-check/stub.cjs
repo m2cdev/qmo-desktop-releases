@@ -17,7 +17,7 @@ h1{font-size:13px;letter-spacing:.08em;color:#9aa;margin:14px 16px 4px;text-tran
 <script>
 window.__ticks=[];setInterval(()=>{window.__ticks.push(Date.now());document.getElementById('tick').textContent='Listening · '+new Date().toLocaleTimeString()},250)
 window.__got=[];const draw=(c)=>{window.__got.push({...c,at:Date.now()});const d=document.createElement('div');d.className='card new';d.innerHTML='<b>'+c.headline+'</b><span>'+c.body+'</span>';const box=document.getElementById('cards');box.prepend(d);while(box.children.length>4)box.lastChild.remove()}
-setInterval(()=>fetch('/demo/cards?since='+window.__got.length).then(r=>r.json()).then(a=>a.forEach(draw)).catch(()=>{}),300)
+let busy=false;setInterval(()=>{if(busy)return;busy=true;fetch('/demo/cards?since='+window.__got.length).then(r=>r.json()).then(a=>a.forEach(draw)).catch(()=>{}).finally(()=>{busy=false})},300)
 </script></body></html>`
 http.createServer((req, res) => {
   const u = new URL(req.url, "http://x")

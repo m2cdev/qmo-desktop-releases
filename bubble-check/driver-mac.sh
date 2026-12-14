@@ -19,6 +19,10 @@ while [ ! -f "$CMD/stop" ]; do
       shot) out=$(screencapture -x -m "$a1" 2>&1) ;;
       rec-start) screencapture -V "$a1" -k -x "$a2" > "$CMD/rec.log" 2>&1 & rec=$!; out="recording pid $rec" ;;
       rec-wait) [ -n "$rec" ] && wait "$rec"; out="recording done exit=$? $(ls -la "$a1" 2>&1)" ;;
+      zoom-join) out=$(osascript "$(dirname "$0")/zoom-mac.applescript" join "$ZOOMMTG" 2>&1) ;;
+      zoom-full) out=$(osascript "$(dirname "$0")/zoom-mac.applescript" full 2>&1) ;;
+      zoom-state) out=$(osascript "$(dirname "$0")/zoom-mac.applescript" state 2>&1) ;;
+      zoom-leave) out=$(osascript -e 'tell application "zoom.us" to quit' 2>&1; echo "quit Zoom") ;;
       front) out=$(osascript -e 'tell application "System Events" to get name of first application process whose frontmost is true' 2>&1) ;;
       *) out="unknown verb $verb" ;;
     esac

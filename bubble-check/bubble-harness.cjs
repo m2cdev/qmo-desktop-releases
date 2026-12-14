@@ -77,6 +77,17 @@ async function onScreen(s, w, label, skip = () => false) {
   for (const [u, v, p] of pts) { const X = Math.round((b.x - s.d.bounds.x + u * b.width) * s.sx), Y = Math.round((b.y - s.d.bounds.y + v * b.height) * s.sx); if (X < 0 || Y < 0 || X >= s.iw || Y >= s.ih) continue; seen++; if (near(px(s.bmp, s.iw, X, Y), p)) hit++ }
   return { bounds: b, opaquePoints: seen, matching: hit, ratio: seen ? hit / seen : 0 }
 }
+// How many screen pixels inside rect r (DIP) differ between two OS screenshots of the same screen.
+function regionChanged(a, b, r) {
+  if (!a || !b) return { error: "no OS screenshot" }
+  const d = a.d.bounds; let seen = 0, changed = 0
+  for (let y = r.y; y < r.y + r.height; y++) for (let x = r.x; x < r.x + r.width; x++) {
+    const X = Math.round((x - d.x) * a.sx), Y = Math.round((y - d.y) * a.sx)
+    if (X < 0 || Y < 0 || X >= a.iw || Y >= a.ih || X >= b.iw || Y >= b.ih) continue
+    seen++; if (!near(px(a.bmp, a.iw, X, Y), px(b.bmp, b.iw, X, Y), 40)) changed++
+  }
+  return { seen, changed }
+}
 // Is the full-screen meeting what the screen shows (outside the given rects)? Compares its static grey parts.
 function meetingOnScreen(s, meetShot, except) {
   if (!s || !meetShot) return { error: !s ? "no OS screenshot" : "no meeting capture" }
@@ -110,13 +121,25 @@ async function run() {
   check("coach panel open for a meeting with its live page loaded", coach.isVisible() && !!coachWeb(), { bounds: before })
   await card(main, "Ask how they handle dialing today", "\"Walk me through a typical calling block for your reps.\"")
 
-  // ---- A full-screen meeting in another process (macOS: its own full-screen Space).
+  // ---- A full-screen meeting in another process (macOS: its own full-screen Space). With ZOOM_URL set: the real Zoom
+  // app joins that meeting (Zoom's own test meeting, nobody else on it) and goes full screen; otherwise the stand-in.
+  const ZOOM = !!process.env.ZOOM_URL
   const ready = path.join(SHOTS, "meet-ready.json"), stop = path.join(SHOTS, "meet-stop"), meetShotFile = path.join(SHOTS, `${OS}-meeting-own.png`)
-  const meet = cp.spawn(process.execPath, [path.join(CHECKDIR, "meeting-fullscreen.cjs"), ...(process.platform === "linux" ? ["--no-sandbox"] : [])], { env: { ...process.env, MEETING_URL: `${STUB}/demo/meeting`, MEET_READY: ready, MEET_STOP: stop, MEET_SHOT: meetShotFile }, stdio: "ignore" })
-  for (let t = 0; t < 40000 && !fs.existsSync(ready); t += 250) await wait(250)
-  const mr = fs.existsSync(ready) ? JSON.parse(fs.readFileSync(ready, "utf8")) : null
-  check("stand-in meeting is full screen in another process", mr && mr.fullScreen, mr)
-  const meetShot = fs.existsSync(meetShotFile) ? nativeImage.createFromPath(meetShotFile) : null
+  let meet = null, meetShot = null
+  if (ZOOM) {
+    await act("zoom-join", 150000); await wait(8000)
+    await act("zoom-full", 60000); await wait(6000)
+    const st = await act("zoom-state")
+    let zs = null; try { zs = JSON.parse(st) } catch {}
+    check("REAL Zoom app is in a meeting, in front and full screen (Zoom's own test meeting)", zs && zs.inMeeting && zs.fullScreen, zs || st)
+    const z = await shot("zoom-before-coach-own"); meetShot = z ? nativeImage.createFromPath(path.join(SHOTS, z.file)) : null
+  } else {
+    meet = cp.spawn(process.execPath, [path.join(CHECKDIR, "meeting-fullscreen.cjs"), ...(process.platform === "linux" ? ["--no-sandbox"] : [])], { env: { ...process.env, MEETING_URL: `${STUB}/demo/meeting`, MEET_READY: ready, MEET_STOP: stop, MEET_SHOT: meetShotFile }, stdio: "ignore" })
+    for (let t = 0; t < 40000 && !fs.existsSync(ready); t += 250) await wait(250)
+    const mr = fs.existsSync(ready) ? JSON.parse(fs.readFileSync(ready, "utf8")) : null
+    check("stand-in meeting is full screen in another process", mr && mr.fullScreen, mr)
+    meetShot = fs.existsSync(meetShotFile) ? nativeImage.createFromPath(meetShotFile) : null
+  }
   await wait(1500)
 
   // ---- The recorded scene: real keys and clicks, as a rep would.
@@ -152,7 +175,8 @@ async function run() {
   check("new-card count clears on restore", (await inBubble("document.querySelectorAll('.bubble-unseen').length")) === 0)
   const topCard = await inCoach("(document.querySelector('.card b') || {}).textContent || null")
   check("latest card on top after restore", topCard === "Objection: we already use a dialer", topCard)
-  await wait(1200)
+  // A card that comes in after the restore, on camera: the coach keeps updating.
+  await card(main, "Close: confirm the invite email", "\"What's the best email for the calendar invite?\""); await wait(1800)
   await act("key coach"); await wait(2000)
   check("OS shortcut minimizes again", !win("coach.html").isVisible())
   await act("key coach"); await wait(2200)
@@ -166,14 +190,23 @@ async function run() {
   bubble = win("bubble.html")
   let s = await shot("minimized-over-fullscreen-meeting")
   const qOn = await onScreen(s, bubble, "bubble")
-  const mOn = meetingOnScreen(s, meetShot, [bubble.getBounds()])
-  check("screenshot: the full-screen meeting is on screen and the Q is drawn over it", mOn.ratio >= 0.8 && qOn.ratio >= 0.7, { meeting: mOn, q: qOn, shot: s && s.file })
+  const mOn = meetingOnScreen(s, meetShot, [bubble.getBounds(), ...(ZOOM ? [before] : [])])
+  check(`screenshot: the full-screen ${ZOOM ? "Zoom " : ""}meeting is on screen and the Q is drawn over it`, mOn.ratio >= 0.8 && qOn.ratio >= 0.7, { meeting: mOn, q: qOn, shot: s && s.file })
   await act(`click ${os(...center(bubble.getBounds()))}`); await wait(2500)
   coach = win("coach.html")
   s = await shot("restored-over-fullscreen-meeting")
   const cOn = await onScreen(s, coach, "coach")
-  const m2 = meetingOnScreen(s, meetShot, [coach.getBounds(), win("bubble.html") ? win("bubble.html").getBounds() : { x: 0, y: 0, width: 0, height: 0 }])
-  check("screenshot: after the click the coach is on screen over the meeting, which stays full screen (no Space switch)", coach.isVisible() && cOn.ratio >= 0.6 && m2.ratio >= 0.8, { coach: cOn, meeting: m2, shot: s && s.file })
+  const m2 = meetingOnScreen(s, meetShot, [coach.getBounds(), ...(ZOOM ? [before] : []), win("bubble.html") ? win("bubble.html").getBounds() : { x: 0, y: 0, width: 0, height: 0 }])
+  check(`screenshot: after the click the coach is on screen over the ${ZOOM ? "Zoom " : ""}meeting, which stays full screen (no Space switch)`, coach.isVisible() && cOn.ratio >= 0.6 && m2.ratio >= 0.8, { coach: cOn, meeting: m2, shot: s && s.file })
+
+  // Is the restored coach drawn live, or a frozen frame from before minimizing (Windows 0.1.116 showed the old cards while
+  // the page under it updated)? A new card pushed now must show up on screen: it goes on top and moves the cards under
+  // it, thousands of pixels inside the coach. A frozen frame changes none; the ticking clock alone is a few dozen.
+  await card(main, "Pricing: per seat, monthly", "Ask how many reps would use it."); await wait(1800)
+  const s2 = await shot("restored-live-check")
+  const cb2 = coach.getBounds(), live = regionChanged(s, s2, { x: cb2.x + 6, y: cb2.y + 6, width: cb2.width - 12, height: cb2.height - 12 })
+  const top2 = await inCoach("(document.querySelector('.card b') || {}).textContent || null")
+  check("restored coach is drawn live on screen: a card pushed after restore shows up in the OS screenshot (not a frozen frame)", !live.error && live.changed >= 1500 && top2 === "Pricing: per seat, monthly", { ...live, topCard: top2, shots: [s && s.file, s2 && s2.file] })
 
   // ---- Menu bar / tray.
   const tShown = trayItems()
@@ -209,7 +242,8 @@ async function run() {
   const nb = bubble.getBounds(), p2 = JSON.parse(fs.readFileSync(path.join(USERDATA, "prefs.json"), "utf8"))
   check("(simulated) monitor gone: the Q moves to the main screen's corner, its old place is kept", nb.x === area.x + area.width - 64 - 24 && nb.y === area.y + area.height - 64 - 120 && p2.bubblePos.x === far.x, { bubble: nb, area, saved: p2.bubblePos })
   await shot("end")
-  fs.writeFileSync(stop, "1"); await wait(1500); try { meet.kill() } catch {}
+  fs.writeFileSync(stop, "1"); await wait(1500); try { meet && meet.kill() } catch {}
+  if (ZOOM) await act("zoom-leave")
 }
 
 app.whenReady().then(async () => {
