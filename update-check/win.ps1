@@ -50,8 +50,13 @@ $size = (Get-Item "$env:RUNNER_TEMP\$setup").Length
 Start-Process "$env:RUNNER_TEMP\$setup" -ArgumentList '/S' -Wait
 Start-Sleep 3
 Get-Process Qmo -ErrorAction SilentlyContinue | Stop-Process -Force
-$exe = "$env:LOCALAPPDATA\Programs\Qmo\Qmo.exe"
-if (!(Test-Path $exe)) { Bad "installed at $exe"; exit 1 }
+# The per-user installer picks the folder (Programs\Qmo or Programs\qmo-desktop); find it instead of guessing.
+$exe = $null
+for ($i = 1; $i -le 60 -and !$exe; $i++) {
+  $exe = Get-ChildItem "$env:LOCALAPPDATA\Programs", "$env:ProgramFiles" -Filter Qmo.exe -Recurse -Depth 2 -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+  if (!$exe) { Start-Sleep 1 }
+}
+if (!$exe) { Get-ChildItem "$env:LOCALAPPDATA\Programs" -ErrorAction SilentlyContinue | ForEach-Object { Log "Programs has $($_.Name)" }; Bad 'Qmo.exe installed'; exit 1 }
 Log "installed Qmo $((Get-Item $exe).VersionInfo.ProductVersion) at $exe, installer $size bytes, OS $([Environment]::OSVersion.VersionString)"
 
 $feed = "$env:RUNNER_TEMP\feed"; New-Item -ItemType Directory -Force $feed | Out-Null

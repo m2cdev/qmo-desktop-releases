@@ -13,7 +13,13 @@ ok() { log "PASS $*"; }
 bad() { log "FAIL $*"; FAIL=1; }
 shot() { screencapture -x "$OUT/$1.png" && log "screenshot $1.png"; }
 wins() { osascript -e 'tell application "System Events" to get {name, subrole, position, size} of every window of process "Qmo"' 2>&1; }
-dialog_up() { wins | grep -q "AXDialog\|AXSystemDialog"; }
+# The update dialog is the window holding the Later button (Qmo also has a small 64x64 AXDialog helper window).
+dialog_up() { [ "$(osascript -e 'tell application "System Events" to tell process "Qmo"
+  repeat with w in windows
+    if exists button "Later" of w then return "yes"
+  end repeat
+  return "no"
+end tell' 2>/dev/null)" = "yes" ]; }
 qpids() { pgrep -f "Qmo.app/Contents/MacOS/Qmo$" | tr '\n' ' '; }
 
 BASE="https://github.com/$REPO/releases/download/v$VERSION"
