@@ -116,7 +116,7 @@ async function run() {
   const ready = path.join(SHOTS, "meet-ready.json"), stop = path.join(SHOTS, "meet-stop"), meetShotFile = path.join(SHOTS, `${OS}-meeting-own.png`)
   let meet = null, meetShot = null
   if (ZOOM) {
-    await act("zoom-join", 120000); await wait(20000)
+    await act("zoom-join", 150000); await wait(8000)
     await act("zoom-full", 60000); await wait(6000)
     const st = await act("zoom-state")
     let zs = null; try { zs = JSON.parse(st) } catch {}
