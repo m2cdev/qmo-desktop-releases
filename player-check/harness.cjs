@@ -1,0 +1,133 @@
+// Player check (test harness, not shipped). Runs the REAL built Qmo Desktop main process (out/main/index.js) on a real
+// macOS or Windows runner and checks the Recordings page: the Meetings / Cold calls tabs, and the recording player's
+// Full screen (button, Esc, double-click) with the video playing, using trusted input events (sendInputEvent), never a
+// script click. Sign-in and the recordings come from stub.cjs on 127.0.0.1 (a demo user, one synthetic meeting and one
+// synthetic call); the test video is served from this folder. No token, no real data, no call.
+// env: OUT, RESULT, SHOTS, USERDATA, CHECKDIR
+const electron = require("electron")
+const { app, BrowserWindow, protocol, net, session, screen } = electron
+const fs = require("fs"), path = require("path")
+const { OUT, RESULT, SHOTS, USERDATA, CHECKDIR } = process.env
+const OS = process.platform
+fs.mkdirSync(SHOTS, { recursive: true }); fs.mkdirSync(USERDATA, { recursive: true })
+app.setPath("userData", USERDATA)
+fs.writeFileSync(path.join(USERDATA, "prefs.json"), JSON.stringify({ detectMode: "off", openAtLogin: false }))
+const appVersion = JSON.parse(fs.readFileSync(path.join(OUT, "..", "package.json"), "utf8")).version
+const res = { platform: OS, arch: process.arch, electron: process.versions.electron, os: require("os").release(), app: appVersion, steps: [], checks: [] }
+const log = (s, d) => { res.steps.push({ at: new Date().toISOString(), s, ...(d !== undefined ? { d } : {}) }); console.log(`[step] ${s}`, d !== undefined ? JSON.stringify(d).slice(0, 500) : "") }
+const check = (name, ok, d) => { res.checks.push({ name, ok: !!ok, d }); console.log(`${ok ? "PASS" : "FAIL"} ${name}`, d !== undefined ? JSON.stringify(d).slice(0, 500) : "") }
+const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+const save = () => fs.writeFileSync(RESULT, JSON.stringify(res, null, 2))
+electron.shell.openExternal = async (u) => { await fetch(u).catch(() => {}) }
+
+// The test video at https://player-check.test/clip.mp4 (the app only plays https media), with byte ranges.
+const VIDEO = fs.readFileSync(path.join(CHECKDIR, "clip.mp4"))
+app.whenReady().then(() => {
+  protocol.handle("https", (req) => {
+    const u = new URL(req.url)
+    if (u.hostname !== "player-check.test") return net.fetch(req, { bypassCustomProtocolHandlers: true })
+    const m = /bytes=(\d+)-(\d*)/.exec(req.headers.get("range") || "")
+    const head = { "content-type": "video/mp4", "accept-ranges": "bytes" }
+    if (!m) return new Response(VIDEO, { status: 200, headers: { ...head, "content-length": String(VIDEO.length) } })
+    const a = Number(m[1]), b = m[2] ? Math.min(Number(m[2]), VIDEO.length - 1) : VIDEO.length - 1
+    return new Response(VIDEO.subarray(a, b + 1), { status: 206, headers: { ...head, "content-range": `bytes ${a}-${b}/${VIDEO.length}`, "content-length": String(b - a + 1) } })
+  })
+})
+
+const win = (part) => BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && w.webContents.getURL().includes(part))
+async function waitWin(part, ms = 20000) { for (let t = 0; t < ms; t += 250) { const w = win(part); if (w && !w.webContents.isLoading()) return w; await wait(250) } return win(part) }
+let main
+const js = (code) => main.webContents.executeJavaScript(code)
+async function until(code, ms = 15000) { for (let t = 0; t < ms; t += 250) { const v = await js(code).catch(() => null); if (v) return v; await wait(250) } return js(code).catch(() => null) }
+const rectOf = (sel) => js(`(() => { const el = ${sel}; if (!el) return null; el.scrollIntoView({ block: "center" }); const r = el.getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) } })()`)
+const tab = (text) => `[...document.querySelectorAll('[role="tablist"] [role="tab"]')].find((e) => e.textContent.trim() === ${JSON.stringify(text)})`
+const byText = (tag, text) => `[...document.querySelectorAll(${JSON.stringify(tag)})].find((e) => e.textContent.trim() === ${JSON.stringify(text)})`
+async function click(sel, clickCount = 1) {
+  const p = await rectOf(sel); if (!p) return false
+  main.focus(); main.webContents.focus()
+  main.webContents.sendInputEvent({ type: "mouseMove", x: p.x, y: p.y })
+  for (let c = 1; c <= clickCount; c++) {
+    main.webContents.sendInputEvent({ type: "mouseDown", x: p.x, y: p.y, button: "left", clickCount: c })
+    main.webContents.sendInputEvent({ type: "mouseUp", x: p.x, y: p.y, button: "left", clickCount: c })
+    await wait(60)
+  }
+  return true
+}
+const key = (k) => { main.webContents.sendInputEvent({ type: "keyDown", keyCode: k }); main.webContents.sendInputEvent({ type: "keyUp", keyCode: k }) }
+const titles = () => js(`[...document.querySelectorAll(".row .title")].map((e) => e.textContent.trim())`)
+async function shot(name) { try { fs.writeFileSync(path.join(SHOTS, `${OS}-${name}.png`), (await main.webContents.capturePage()).toPNG()) } catch {} }
+const state = () => js(`(() => { const v = document.querySelector("video"); const b = ${byText("button", "Full screen")} || ${byText("button", "Exit full screen")}; return { fullscreenElement: document.fullscreenElement ? document.fullscreenElement.tagName : null, playing: v ? !v.paused && !v.ended : null, t: v ? v.currentTime : null, button: b ? b.textContent : null, pressed: b ? b.getAttribute("aria-pressed") : null, error: [...document.querySelectorAll(".error")].map((e) => e.textContent).join(" | ") || null } })()`)
+async function stillPlaying() { const a = await state(); await wait(1500); const b = await state(); return { ok: b.playing && b.t > a.t + 0.8, from: a.t, to: b.t } }
+const winState = () => { const d = screen.getDisplayMatching(main.getBounds()); return { isFullScreen: main.isFullScreen(), bounds: main.getBounds(), display: d.bounds } }
+const coversScreen = (w) => Math.abs(w.bounds.width - w.display.width) <= 2 && Math.abs(w.bounds.height - w.display.height) <= 2
+
+async function run() {
+  main = await waitWin("index.html")
+  const u = await js("window.qmo.signIn()").catch((e) => String(e))
+  check("signed in through the stand-in server (demo user, no token)", u && u.email === "demo@qmo.test", u && u.email)
+  main.show(); main.setBounds({ x: 80, y: 80, width: 1100, height: 760 }); main.webContents.reload(); await wait(2500)
+  await until(`!!(${byText("button", "Recordings")} || [...document.querySelectorAll("button.nav")].find((b) => b.textContent.includes("Recordings")))`)
+  await click(`[...document.querySelectorAll("button.nav")].find((b) => b.textContent.includes("Recordings"))`)
+  await until(`document.querySelectorAll(".row .title").length > 0`)
+  await wait(800)
+  const meetingsTab = await titles()
+  const hasTabs = await js(`!!${tab("Meetings")} && !!${tab("Cold calls")}`)
+  await shot("1-meetings-tab")
+  check("Recordings has Meetings and Cold calls tabs", hasTabs)
+  check("Meetings tab lists only the meeting", meetingsTab.length === 1 && meetingsTab[0].includes("Demo meeting"), meetingsTab)
+  if (hasTabs) {
+    await click(tab("Cold calls"))
+    await until(`[...document.querySelectorAll(".row .title")].some((e) => e.textContent.includes("Demo cold call"))`)
+    await wait(800)
+    const callsTab = await titles(); await shot("2-calls-tab")
+    check("Cold calls tab lists only the call", callsTab.length === 1 && callsTab[0].includes("Demo cold call"), callsTab)
+    await click(tab("Meetings")); await until(`[...document.querySelectorAll(".row .title")].some((e) => e.textContent.includes("Demo meeting"))`); await wait(500)
+  }
+  const asked = await (await fetch(`${process.env.STUB}/demo/asked`)).json()
+  check("each tab asked the server for its own kind", asked.some((q) => q.includes("kind=meeting")) && asked.some((q) => q.includes("kind=call")), asked)
+
+  // ---- The player.
+  await click(`[...document.querySelectorAll(".row .title")].find((e) => e.textContent.includes("Demo meeting"))`)
+  const loaded = await until(`(() => { const v = document.querySelector("video"); return v && v.readyState >= 2 })()`, 20000)
+  await js(`(() => { const v = document.querySelector("video"); v.muted = true; return v.play().then(() => true, (e) => String(e)) })()`)
+  const p0 = await stillPlaying()
+  check("the meeting's video loads and plays", loaded && p0.ok, p0)
+  await shot("3-player")
+
+  // Button: in, then Esc: out (back to the window's own size).
+  const before = main.getBounds()
+  await click(byText("button", "Full screen")); await wait(2500)
+  let s = await state(), w = winState()
+  await shot("4-button-full")
+  check("Full screen button: the video goes full screen", s.fullscreenElement === "VIDEO", { s, error: s.error })
+  check("Full screen button: the window covers the screen", w.isFullScreen || coversScreen(w), w)
+  check("Full screen button: shows Exit full screen while full", s.button === "Exit full screen" && s.pressed === "true", s)
+  let p = await stillPlaying()
+  check("the video keeps playing in full screen", p.ok, p)
+  key("Escape"); await wait(2500)
+  s = await state(); w = winState()
+  await shot("5-after-esc")
+  // (Linux under Xvfb has no window manager to restore the size: there only the full screen state is checked.)
+  check("Esc leaves full screen, window back to its size", s.fullscreenElement === null && !w.isFullScreen && (OS === "linux" || JSON.stringify(w.bounds) === JSON.stringify(before)), { s, w, before })
+  check("after Esc the button reads Full screen again", s.button === "Full screen", s)
+  p = await stillPlaying()
+  check("the video keeps playing after leaving full screen", p.ok, p)
+
+  // Double-click on the picture: in, then double-click again: out.
+  await click(`document.querySelector("video")`, 2); await wait(2500)
+  s = await state(); w = winState()
+  await shot("6-dblclick-full")
+  check("double-click: no false error while it went full screen", !s.error, s.error)
+  check("double-click on the video goes full screen", s.fullscreenElement === "VIDEO" && (w.isFullScreen || coversScreen(w)), { s, w })
+  const vb = await rectOf(`document.querySelector("video")`)
+  await click(`document.querySelector("video")`, 2); await wait(2500)
+  s = await state(); w = winState()
+  check("double-click again leaves full screen", s.fullscreenElement === null && !w.isFullScreen, { s, w, vb })
+  p = await stillPlaying()
+  check("the video still plays at the end", p.ok, p)
+  check("no full screen error shown", !s.error, s.error)
+  await shot("7-end")
+}
+setTimeout(() => { log("timeout"); save(); app.exit(0) }, 150000)
+app.whenReady().then(() => wait(1500)).then(run).catch((e) => { check("harness ran", false, String(e && e.stack || e)) }).finally(() => { save(); setTimeout(() => app.exit(0), 500) })
+require(path.join(OUT, "main/index.js"))
