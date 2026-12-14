@@ -65,7 +65,10 @@ async function run() {
   main = await waitWin("index.html")
   const u = await js("window.qmo.signIn()").catch((e) => String(e))
   check("signed in through the stand-in server (demo user, no token)", u && u.email === "demo@qmo.test", u && u.email)
-  main.show(); main.setBounds({ x: 80, y: 80, width: 1100, height: 760 }); main.webContents.reload(); await wait(2500)
+  // Inside the work area (CI screens are 1024x768): a window larger than the screen is moved back on screen by
+  // macOS after full screen, which is not what this checks.
+  const wa = screen.getPrimaryDisplay().workArea
+  main.show(); main.setBounds({ x: wa.x + 20, y: wa.y + 20, width: Math.min(960, wa.width - 40), height: Math.min(700, wa.height - 40) }); main.webContents.reload(); await wait(2500)
   await until(`!!(${byText("button", "Recordings")} || [...document.querySelectorAll("button.nav")].find((b) => b.textContent.includes("Recordings")))`)
   await click(`[...document.querySelectorAll("button.nav")].find((b) => b.textContent.includes("Recordings"))`)
   await until(`document.querySelectorAll(".row .title").length > 0`)
