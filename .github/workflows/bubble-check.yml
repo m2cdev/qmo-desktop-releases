@@ -22,6 +22,10 @@ on:
         description: "Optional Zoom join link (https://zoom.us/j/<id>?pwd=...): run over the REAL Zoom app in that meeting instead of the stand-in. Use Zoom's own test meeting from zoom.us/test, never a customer call."
         required: false
         default: ""
+      zoom_url_windows:
+        description: "Optional second Zoom test meeting link for the Windows job (Zoom's test meeting takes one person; zoom_url then goes to the Mac job)."
+        required: false
+        default: ""
   pull_request:
     paths: ["bubble-check/**", ".github/workflows/bubble-check.yml"]
 
@@ -47,7 +51,7 @@ jobs:
       STUB: http://127.0.0.1:4799
       QMO_APP_URL: http://127.0.0.1:4799
       QMO_REALTIME_URL: ws://127.0.0.1:9
-      ZOOM_URL: ${{ inputs.zoom_url }}
+      ZOOM_URL: ${{ (matrix.os == 'windows-latest' && inputs.zoom_url_windows != '') && inputs.zoom_url_windows || inputs.zoom_url }}
     steps:
       - uses: actions/checkout@v4
         with:

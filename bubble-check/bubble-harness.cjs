@@ -77,6 +77,17 @@ async function onScreen(s, w, label, skip = () => false) {
   for (const [u, v, p] of pts) { const X = Math.round((b.x - s.d.bounds.x + u * b.width) * s.sx), Y = Math.round((b.y - s.d.bounds.y + v * b.height) * s.sx); if (X < 0 || Y < 0 || X >= s.iw || Y >= s.ih) continue; seen++; if (near(px(s.bmp, s.iw, X, Y), p)) hit++ }
   return { bounds: b, opaquePoints: seen, matching: hit, ratio: seen ? hit / seen : 0 }
 }
+// How many screen pixels inside rect r (DIP) differ between two OS screenshots of the same screen.
+function regionChanged(a, b, r) {
+  if (!a || !b) return { error: "no OS screenshot" }
+  const d = a.d.bounds; let seen = 0, changed = 0
+  for (let y = r.y; y < r.y + r.height; y++) for (let x = r.x; x < r.x + r.width; x++) {
+    const X = Math.round((x - d.x) * a.sx), Y = Math.round((y - d.y) * a.sx)
+    if (X < 0 || Y < 0 || X >= a.iw || Y >= a.ih || X >= b.iw || Y >= b.ih) continue
+    seen++; if (!near(px(a.bmp, a.iw, X, Y), px(b.bmp, b.iw, X, Y), 40)) changed++
+  }
+  return { seen, changed }
+}
 // Is the full-screen meeting what the screen shows (outside the given rects)? Compares its static grey parts.
 function meetingOnScreen(s, meetShot, except) {
   if (!s || !meetShot) return { error: !s ? "no OS screenshot" : "no meeting capture" }
@@ -186,6 +197,13 @@ async function run() {
   const cOn = await onScreen(s, coach, "coach")
   const m2 = meetingOnScreen(s, meetShot, [coach.getBounds(), ...(ZOOM ? [before] : []), win("bubble.html") ? win("bubble.html").getBounds() : { x: 0, y: 0, width: 0, height: 0 }])
   check(`screenshot: after the click the coach is on screen over the ${ZOOM ? "Zoom " : ""}meeting, which stays full screen (no Space switch)`, coach.isVisible() && cOn.ratio >= 0.6 && m2.ratio >= 0.8, { coach: cOn, meeting: m2, shot: s && s.file })
+
+  // The page under the coach ticks its "Listening" clock every 250 ms: a second screenshot must show it moved, or the
+  // rep is looking at a frozen frame from before minimizing (Windows 0.1.116 did exactly that).
+  await wait(1600)
+  const s2 = await shot("restored-live-check")
+  const cb2 = coach.getBounds(), live = regionChanged(s, s2, { x: cb2.x + 8, y: cb2.y + 40, width: cb2.width - 16, height: 110 })
+  check("restored coach is drawn live on screen (its clock moves between two OS screenshots, not a frozen frame)", !live.error && live.changed >= 20, live)
 
   // ---- Menu bar / tray.
   const tShown = trayItems()

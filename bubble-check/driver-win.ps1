@@ -84,8 +84,8 @@ while (-not (Test-Path (Join-Path $Cmd 'stop'))) {
           $m = ZoomMeeting
           if ($m) {
             # Zoom's test meeting opens its audio test ("Do you hear a ringtone?") as a popup owned by the meeting
-            # window: close those popups (same as their X), then Alt+F (Zoom's full-screen shortcut) on the meeting.
-            $closed = @(); foreach ($h in (ZoomHandles)) { if ($h -ne $m -and [I]::GetWindow($h, 4) -eq $m) { $closed += "$([I]::Cls($h))/'$([I]::Title($h))'"; [I]::PostMessage($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null } }
+            # window (and its own zDeviceTestWizardClass window): close those popups (same as their X), then Alt+F (Zoom's full-screen shortcut) on the meeting.
+            $closed = @(); foreach ($h in (ZoomHandles)) { if ($h -ne $m -and ([I]::GetWindow($h, 4) -eq $m -or [I]::Cls($h) -eq 'zDeviceTestWizardClass')) { $closed += "$([I]::Cls($h))/'$([I]::Title($h))'"; [I]::PostMessage($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null } }
             Start-Sleep -Seconds 2
             [I]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero); [I]::SetForegroundWindow($m) | Out-Null; [I]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero); Start-Sleep -Milliseconds 800
             [I]::Keys([byte[]](0x12, 0x46)); Start-Sleep -Seconds 2
