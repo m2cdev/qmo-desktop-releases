@@ -1,0 +1,81 @@
+# Capture check (Kenzo 2026-12-15, pixelated meeting recordings + record one Chrome tab): on a real Mac and a real
+# Windows machine, with the app's own code from qmo-desktop at <ref>:
+#   1. which MediaRecorder formats the computer has (High profile H.264 first),
+#   2. a slide recorded at the size a 3024x1964 Retina screen is scaled to, Standard and High, with the app's bitrates,
+#      then made faststart on the computer (mp4-faststart.ts),
+#   3. the real screen scaled by the app's sizeForQuality,
+#   4. one Chrome tab through the app's Qmo extension (extension/), the tab bridge and the tab receiver.
+# Every recording is probed (codec, profile, size, fps, bitrate, box order) and one frame of each is saved as a PNG.
+#
+#   gh workflow run capture-check.yml --repo m2cdev/qmo-desktop-releases -f ref=<qmo-desktop ref>
+
+name: capture-check
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "qmo-desktop ref to check"
+        required: false
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      CAPOUT: ${{ github.workspace }}/capout
+      EXTDIR: ${{ github.workspace }}/app/extension
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: check
+      - uses: actions/checkout@v4
+        with:
+          repository: m2cdev/qmo-desktop
+          ref: ${{ inputs.ref || 'main' }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          path: app
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+        working-directory: app
+      - name: Build the check from the app's code
+        shell: bash
+        run: bash check/capture-check/build.sh
+      - name: ffmpeg for probing
+        shell: bash
+        working-directory: check/capture-check
+        run: npm i --no-save --no-package-lock ffmpeg-static@5 ffprobe-static@3
+      - name: Capture check
+        shell: bash
+        working-directory: app
+        run: npx electron "$GITHUB_WORKSPACE/check/capture-check/main.js" 2>&1 | grep -v "ERROR:\|Fontconfig" || true
+      - name: Results
+        if: always()
+        shell: bash
+        working-directory: check/capture-check
+        run: |
+          export FFMPEG="$(node -p "require('ffmpeg-static')")"
+          export FFPROBE="$(node -p "require('ffprobe-static').path")"
+          node summary.cjs "$CAPOUT" "${{ matrix.os }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: capture-check-${{ matrix.os }}
+          path: |
+            capout/*.json
+            capout/*.png
+            capout/*.mp4
+            capout/*.webm
+            capout/*.log
