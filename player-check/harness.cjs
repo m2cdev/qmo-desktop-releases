@@ -110,11 +110,22 @@ async function run() {
   key("Escape"); await wait(2500)
   s = await state(); w = winState()
   await shot("5-after-esc")
-  // (Linux under Xvfb has no window manager to restore the size: there only the full screen state is checked.)
-  check("Esc leaves full screen, window back to its size", s.fullscreenElement === null && !w.isFullScreen && (OS === "linux" || JSON.stringify(w.bounds) === JSON.stringify(before)), { s, w, before })
+    check("Esc leaves full screen", s.fullscreenElement === null && !w.isFullScreen, { s, w, before })
+  log("window before / after the first full screen", { before, after: w.bounds })
   check("after Esc the button reads Full screen again", s.button === "Full screen", s)
   p = await stillPlaying()
   check("the video keeps playing after leaving full screen", p.ok, p)
+
+  // A window the rep sized (after the app's first-run size, which on a 1024x768 CI screen is larger than the screen and
+  // macOS keeps zoomed to the screen): full screen and back keeps that size.
+  const sized = { x: wa.x + 60, y: wa.y + 60, width: 820, height: 580 }
+  main.setBounds(sized); await wait(1200)
+  const sizedNow = main.getBounds()
+  await click(byText("button", "Full screen")); await wait(2500)
+  const inFull = main.isFullScreen()
+  key("Escape"); await wait(2500)
+  const back = main.getBounds()
+  check("a sized window: full screen and Esc bring it back to the same size", inFull && !main.isFullScreen() && JSON.stringify(back) === JSON.stringify(sizedNow), { sizedNow, inFull, back })
 
   // Double-click on the picture: in, then double-click again: out.
   await click(`document.querySelector("video")`, 2); await wait(2500)
