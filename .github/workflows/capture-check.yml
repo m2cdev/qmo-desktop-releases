@@ -18,6 +18,10 @@ on:
         description: "qmo-desktop ref to check"
         required: false
         default: main
+      mac:
+        description: "Mac runner (macos-15 is Apple silicon; macos-15-intel when Apple silicon runners are busy)"
+        required: false
+        default: macos-15
 
 permissions:
   contents: read
@@ -27,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-latest]
+        os: ["${{ inputs.mac || 'macos-15' }}", windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     env:
