@@ -89,6 +89,10 @@ jobs:
           grep '"version"' "$D/app/package.json"
           echo "electron used: $(cd "$GITHUB_WORKSPACE/app" && node -p "require('./package.json').devDependencies.electron")"
           echo "OUT=$D/app/out" >> "$GITHUB_ENV"
+      - name: Sound output on this runner
+        if: runner.os == 'macOS'
+        shell: bash
+        run: system_profiler SPAudioDataType 2>&1 | head -30 || true
       - name: Player check
         shell: bash
         working-directory: app
