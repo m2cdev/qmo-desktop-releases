@@ -73,8 +73,13 @@ $feed = "$env:RUNNER_TEMP\feed"; New-Item -ItemType Directory -Force $feed | Out
 $json = '{"version":"99.0.0","notes":"Update check on a real runner.","mac":{"arm64":"' + "$base/Qmo-$env:VERSION-mac-arm64.zip" + '","x64":"' + "$base/Qmo-$env:VERSION-mac-x64.zip" + '"},"win":{"x64":"' + "$base/$setup" + '"}}'
 [IO.File]::WriteAllText("$feed\latest.json", $json)
 Start-Process python -ArgumentList '-m', 'http.server', '8765', '--bind', '127.0.0.1' -WorkingDirectory $feed -WindowStyle Hidden
-Start-Sleep 3
-try { Invoke-WebRequest 'http://127.0.0.1:8765/latest.json' -UseBasicParsing | Out-Null; Log 'feed up' } catch { Bad 'feed' }
+# Python can take more than 3 s to start on a busy runner: wait up to 30 s for the stand-in feed.
+$up = $false
+for ($i = 1; $i -le 30 -and !$up; $i++) {
+  Start-Sleep 1
+  try { Invoke-WebRequest 'http://127.0.0.1:8765/latest.json' -UseBasicParsing -TimeoutSec 3 | Out-Null; $up = $true; Log "feed up after $i s" } catch {}
+}
+if (!$up) { Bad 'feed' }
 $env:QMO_RELEASES_URL = 'http://127.0.0.1:8765/latest.json'
 $sh = New-Object -ComObject WScript.Shell
 
