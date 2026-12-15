@@ -160,23 +160,25 @@ async function run() {
   check("camera-off meeting: the audio loads from the server's audioUrl", aLoaded && aInfo.src === "https://player-check.test/clip.mp3" && !aInfo.mediaError && Math.abs(aInfo.duration - 30) < 1.5, { aLoaded, served: served.filter((x) => x === "/clip.mp3").length, ...aInfo })
   // Trusted click on the player's own play control is not reachable (native controls); start it like the video above.
   const aStart = await js(`(() => { const a = document.querySelector("audio"); a.muted = true; return a.play().then(() => true, (e) => String(e)) })()`)
-  // Sampled for 6 s: the first second of audio output can lag while the OS opens its sound device (CI Macs have none).
-  const samples = []
-  for (let i = 0; i <= 12; i++) { samples.push(await js(`(() => { const a = document.querySelector("audio"); return { t: +a.currentTime.toFixed(3), paused: a.paused, error: a.error ? a.error.code : null } })()`)); await wait(500) }
-  const last = samples[samples.length - 1], mid = samples[6]
-  const aPlay = { aStart, total: +(last.t - samples[0].t).toFixed(2), last3s: +(last.t - mid.t).toFixed(2), paused: last.paused, error: last.error, t: samples.map((x) => x.t) }
-  check("camera-off meeting: the audio plays (time advances)", aStart === true && !last.paused && !last.error && aPlay.last3s >= 2.4, aPlay)
-  // Control (not the app): a bare <audio> with the same file in a blank window, to tell the runner's sound output apart
-  // from the app.
+  // Sampled for 6 s. Audio-only playback runs on the machine's sound device clock: the CI Mac's "Apple Virtual Sound
+  // Device" plays at about half speed for any <audio>, so the app is compared with a bare <audio> on the same machine.
+  const sample = async (wc) => { const t = []; for (let i = 0; i <= 12; i++) { t.push(await wc.executeJavaScript(`(() => { const a = document.querySelector("audio"); return { t: +a.currentTime.toFixed(3), paused: a.paused, error: a.error ? a.error.code : null } })()`)); await wait(500) } return t }
+  const samples = await sample(main.webContents)
+  await js(`document.querySelector("audio").pause()`)
+  const last = samples[12]
+  const aPlay = { aStart, total: +(last.t - samples[0].t).toFixed(2), paused: last.paused, error: last.error, t: samples.map((x) => x.t) }
+  let ctl = null
   try {
     const cw = new BrowserWindow({ show: false, webPreferences: { autoplayPolicy: "no-user-gesture-required" } })
     await cw.loadURL("data:text/html,<audio src='https://player-check.test/clip.mp3' muted></audio>")
-    const ct = []
     await cw.webContents.executeJavaScript(`document.querySelector("audio").play().then(() => true, (e) => String(e))`)
-    for (let i = 0; i <= 12; i++) { ct.push(+(await cw.webContents.executeJavaScript(`document.querySelector("audio").currentTime`)).toFixed(3)); await wait(500) }
-    log("control: bare <audio> outside the app, same file", { total: +(ct[12] - ct[0]).toFixed(2), last3s: +(ct[12] - ct[6]).toFixed(2), t: ct })
+    const ct = await sample(cw.webContents)
+    ctl = { total: +(ct[12].t - ct[0].t).toFixed(2), t: ct.map((x) => x.t) }
     cw.destroy()
-  } catch (e) { log("control failed", String(e)) }
+  } catch (e) { ctl = { error: String(e) } }
+  log("control: bare <audio> outside the app, same file, same machine", ctl)
+  check("camera-off meeting: the audio plays (time advances, not stalled)", aStart === true && !last.paused && !last.error && aPlay.total >= 1.5, aPlay)
+  check("camera-off meeting: plays as fast as a bare <audio> on this machine (>= 85%)", ctl && ctl.total > 0 && aPlay.total >= 0.85 * ctl.total, { app: aPlay.total, bare: ctl && ctl.total, wallClock: 6 })
   // The transcript seeks the audio like the video.
   const seekable = await js(`(() => { const a = document.querySelector("audio"); a.currentTime = 12; return new Promise((r) => setTimeout(() => r(a.currentTime), 600)) })()`)
   check("camera-off meeting: the audio seeks", seekable >= 11.5, seekable)
