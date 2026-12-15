@@ -1,9 +1,14 @@
 # Player check: builds Qmo Desktop from source on a real Mac and a real Windows machine and runs the REAL built main
 # process on the Recordings page: Meetings / Cold calls tabs, and the recording player's Full screen (button, Esc,
-# double-click) with the video playing, using trusted input events. Sign-in and recordings come from player-check/stub.cjs
-# on 127.0.0.1 (demo user, one synthetic meeting and one synthetic call); the video is player-check/clip.mp4.
+# double-click) with the video playing, and a camera-off meeting's audio player, using trusted input events. Sign-in and
+# recordings come from player-check/stub.cjs on 127.0.0.1 (demo user, two synthetic meetings and one synthetic call); the
+# media are player-check/clip.mp4 and clip.mp3.
 #
 #   gh workflow run player-check.yml --repo m2cdev/qmo-desktop-releases -f ref=<qmo-desktop ref>
+#
+# With -f shipped=<version> (and ref = that release's commit, for the same Electron) it runs the app code SHIPPED in that
+# release instead of a build: the app.asar from Qmo-<version>-mac-arm64.zip on the Mac and from
+# Qmo-<version>-win-x64-setup.exe on Windows.
 
 name: player-check
 
@@ -14,6 +19,10 @@ on:
         description: "qmo-desktop ref to build"
         required: false
         default: main
+      shipped:
+        description: "release version to check instead of a source build (e.g. 0.1.120)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -53,7 +62,33 @@ jobs:
       - run: npm ci
         working-directory: app
       - run: npx electron-vite build
+        if: ${{ !inputs.shipped }}
         working-directory: app
+      - name: Use the shipped release's app code
+        if: ${{ inputs.shipped }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ inputs.shipped }}
+        run: |
+          set -euo pipefail
+          D="$GITHUB_WORKSPACE/shipped"; mkdir -p "$D"; cd "$D"
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            A="Qmo-$V-mac-arm64.zip"; gh release download "v$V" --repo "$GITHUB_REPOSITORY" -p "$A"
+            unzip -q "$A" 'Qmo.app/Contents/Resources/*'
+            ASAR="$D/Qmo.app/Contents/Resources/app.asar"
+          else
+            A="Qmo-$V-win-x64-setup.exe"; gh release download "v$V" --repo "$GITHUB_REPOSITORY" -p "$A"
+            7z x -y -ow "$A" > /dev/null
+            PKG="$(find w -name 'app-64.7z' | head -1)"; echo "package: $PKG"
+            7z x -y -ow2 "$PKG" > /dev/null
+            ASAR="$D/w2/resources/app.asar"
+          fi
+          sha256sum "$A" 2>/dev/null | tee asset.sha256 || shasum -a 256 "$A" | tee asset.sha256
+          npx -y @electron/asar extract "$ASAR" "$D/app"
+          grep '"version"' "$D/app/package.json"
+          echo "electron used: $(cd "$GITHUB_WORKSPACE/app" && node -p "require('./package.json').devDependencies.electron")"
+          echo "OUT=$D/app/out" >> "$GITHUB_ENV"
       - name: Player check
         shell: bash
         working-directory: app
@@ -73,3 +108,4 @@ jobs:
           path: |
             result-${{ matrix.os }}.json
             shots/
+            shipped/asset.sha256

@@ -1,7 +1,8 @@
 // Player check (test harness, not shipped). Runs the REAL built Qmo Desktop main process (out/main/index.js) on a real
 // macOS or Windows runner and checks the Recordings page: the Meetings / Cold calls tabs, and the recording player's
-// Full screen (button, Esc, double-click) with the video playing, using trusted input events (sendInputEvent), never a
-// script click. Sign-in and the recordings come from stub.cjs on 127.0.0.1 (a demo user, one synthetic meeting and one
+// Full screen (button, Esc, double-click) with the video playing, and a camera-off meeting's audio player, using
+// trusted input events (sendInputEvent), never a script click. OUT is either a build from source or the out/ folder of a
+// SHIPPED release's app.asar (player-check.yml input "shipped"). Sign-in and the recordings come from stub.cjs on 127.0.0.1 (a demo user, one synthetic meeting and one
 // synthetic call); the test video is served from this folder. No token, no real data, no call.
 // env: OUT, RESULT, SHOTS, USERDATA, CHECKDIR
 const electron = require("electron")
@@ -20,17 +21,22 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 const save = () => fs.writeFileSync(RESULT, JSON.stringify(res, null, 2))
 electron.shell.openExternal = async (u) => { await fetch(u).catch(() => {}) }
 
-// The test video at https://player-check.test/clip.mp4 (the app only plays https media), with byte ranges.
-const VIDEO = fs.readFileSync(path.join(CHECKDIR, "clip.mp4"))
+// The test video and audio at https://player-check.test/clip.mp4|clip.mp3 (the app only plays https media), with byte ranges.
+const MEDIA = { "/clip.mp4": { body: fs.readFileSync(path.join(CHECKDIR, "clip.mp4")), type: "video/mp4" }, "/clip.mp3": { body: fs.readFileSync(path.join(CHECKDIR, "clip.mp3")), type: "audio/mpeg" } }
+const served = []
 app.whenReady().then(() => {
   protocol.handle("https", (req) => {
     const u = new URL(req.url)
     if (u.hostname !== "player-check.test") return net.fetch(req, { bypassCustomProtocolHandlers: true })
+    const f = MEDIA[u.pathname]
+    served.push(u.pathname)
+    if (!f) return new Response("not found", { status: 404 })
+    const BODY = f.body
     const m = /bytes=(\d+)-(\d*)/.exec(req.headers.get("range") || "")
-    const head = { "content-type": "video/mp4", "accept-ranges": "bytes" }
-    if (!m) return new Response(VIDEO, { status: 200, headers: { ...head, "content-length": String(VIDEO.length) } })
-    const a = Number(m[1]), b = m[2] ? Math.min(Number(m[2]), VIDEO.length - 1) : VIDEO.length - 1
-    return new Response(VIDEO.subarray(a, b + 1), { status: 206, headers: { ...head, "content-range": `bytes ${a}-${b}/${VIDEO.length}`, "content-length": String(b - a + 1) } })
+    const head = { "content-type": f.type, "accept-ranges": "bytes" }
+    if (!m) return new Response(BODY, { status: 200, headers: { ...head, "content-length": String(BODY.length) } })
+    const a = Number(m[1]), b = m[2] ? Math.min(Number(m[2]), BODY.length - 1) : BODY.length - 1
+    return new Response(BODY.subarray(a, b + 1), { status: 206, headers: { ...head, "content-range": `bytes ${a}-${b}/${BODY.length}`, "content-length": String(b - a + 1) } })
   })
 })
 
@@ -77,7 +83,7 @@ async function run() {
   const hasTabs = await js(`!!${tab("Meetings")} && !!${tab("Cold calls")}`)
   await shot("1-meetings-tab")
   check("Recordings has Meetings and Cold calls tabs", hasTabs)
-  check("Meetings tab lists only the meeting", meetingsTab.length === 1 && meetingsTab[0].includes("Demo meeting"), meetingsTab)
+  check("Meetings tab lists only the meetings (video and camera-off)", meetingsTab.length === 2 && meetingsTab.some((t) => t.includes("Demo meeting")) && meetingsTab.some((t) => t.includes("Demo audio meeting")), meetingsTab)
   if (hasTabs) {
     await click(tab("Cold calls"))
     await until(`[...document.querySelectorAll(".row .title")].some((e) => e.textContent.includes("Demo cold call"))`)
@@ -141,7 +147,27 @@ async function run() {
   check("the video still plays at the end", p.ok, p)
   check("no full screen error shown", !s.error, s.error)
   await shot("7-end")
+
+  // ---- A meeting recorded with the camera off: its audio plays in the app's <audio> player, no "no recording".
+  await click(`[...document.querySelectorAll("button.ghost")].find((b) => b.textContent.includes("Recordings"))`)
+  await until(`[...document.querySelectorAll(".row .title")].some((e) => e.textContent.includes("Demo audio meeting"))`)
+  await wait(500)
+  await click(`[...document.querySelectorAll(".row .title")].find((e) => e.textContent.includes("Demo audio meeting"))`)
+  const aLoaded = await until(`(() => { const a = document.querySelector("audio"); return a && a.readyState >= 2 })()`, 20000)
+  const aInfo = await js(`(() => { const a = document.querySelector("audio"); const empty = [...document.querySelectorAll(".card.empty")].map((e) => e.textContent.trim()); return { audio: !!a, src: a ? a.currentSrc || a.src : null, controls: a ? a.controls : null, duration: a ? a.duration : null, readyState: a ? a.readyState : null, networkState: a ? a.networkState : null, mediaError: a && a.error ? a.error.code : null, video: !!document.querySelector("video"), empty, title: document.title } })()`)
+  await shot("8-audio-player")
+  check("camera-off meeting: an audio player, no video, no 'no recording' message", aInfo.audio && aInfo.controls && !aInfo.video && aInfo.empty.length === 0, aInfo)
+  check("camera-off meeting: the audio loads from the server's audioUrl", aLoaded && aInfo.src === "https://player-check.test/clip.mp3" && !aInfo.mediaError && Math.abs(aInfo.duration - 30) < 1.5, { aLoaded, served: served.filter((x) => x === "/clip.mp3").length, ...aInfo })
+  // Trusted click on the player's own play control is not reachable (native controls); start it like the video above.
+  const aStart = await js(`(() => { const a = document.querySelector("audio"); a.muted = true; return a.play().then(() => true, (e) => String(e)) })()`)
+  const ta = await js(`document.querySelector("audio").currentTime`); await wait(2000)
+  const tb = await js(`(() => { const a = document.querySelector("audio"); return { t: a.currentTime, paused: a.paused, ended: a.ended, error: a.error ? a.error.code : null } })()`)
+  check("camera-off meeting: the audio plays (time advances)", aStart === true && !tb.paused && tb.t > ta + 1.2 && !tb.error, { aStart, from: ta, ...tb })
+  // The transcript seeks the audio like the video.
+  const seekable = await js(`(() => { const a = document.querySelector("audio"); a.currentTime = 12; return new Promise((r) => setTimeout(() => r(a.currentTime), 600)) })()`)
+  check("camera-off meeting: the audio seeks", seekable >= 11.5, seekable)
+  await shot("9-audio-playing")
 }
-setTimeout(() => { log("timeout"); save(); app.exit(0) }, 150000)
+setTimeout(() => { log("timeout"); save(); app.exit(0) }, 180000)
 app.whenReady().then(() => wait(1500)).then(run).catch((e) => { check("harness ran", false, String(e && e.stack || e)) }).finally(() => { save(); setTimeout(() => app.exit(0), 500) })
 require(path.join(OUT, "main/index.js"))

@@ -1,10 +1,12 @@
 // Stand-in for app.heyqmo.com on 127.0.0.1 (player-check): fake sign-in, one synthetic meeting and one synthetic cold
-// call for the Recordings tabs, and the meeting's detail with a test video. No real Qmo data, no calls.
+// call for the Recordings tabs, the meeting's detail with a test video, and a camera-off meeting whose detail plays a test
+// audio file (audioUrl, no video). No real Qmo data, no calls.
 const http = require("http"), fs = require("fs")
 const PORT = Number(process.env.PORT || 4799)
 const user = { id: "demo-user", email: "demo@qmo.test", name: "Demo Rep", companyId: "demo-co", companyName: "Demo workspace" }
 const at = new Date(Date.now() - 3600e3).toISOString()
 const meeting = { id: "demo-meeting", kind: "meeting", title: "Demo meeting (player check)", startedAt: at, durationSec: 30, lead: null, mediaStatus: "ready", notesStatus: "ready" }
+const audioMeeting = { id: "demo-audio-meeting", kind: "meeting", title: "Demo audio meeting (player check)", startedAt: at, durationSec: 30, lead: null, mediaStatus: "ready", notesStatus: "ready" }
 const call = { id: "demo-call", kind: "call", title: "Demo cold call (player check)", startedAt: at, durationSec: 30, lead: null, mediaStatus: null, notesStatus: null, recordingState: "none", transcriptState: "none" }
 const asked = []
 http.createServer((req, res) => {
@@ -23,10 +25,12 @@ http.createServer((req, res) => {
     if (u.pathname === "/api/desktop/recordings") {
       const kind = u.searchParams.get("kind")
       asked.push(u.search)
-      const data = kind === "meeting" ? [meeting] : kind === "call" ? [call] : [meeting, call]
+      const data = kind === "meeting" ? [meeting, audioMeeting] : kind === "call" ? [call] : [meeting, audioMeeting, call]
       return json({ data, team: false, more: null })
     }
     if (u.pathname === "/api/desktop/recordings/demo-meeting") return json({ data: { ...meeting, videoUrl: "https://player-check.test/clip.mp4", notes: null, meetingNotes: null, transcript: [{ speaker: "rep", text: "Test video for the player check.", startMs: 0 }] } })
+    // Recorded with the camera off: the server sends the audio's URL and no video (App #2002).
+    if (u.pathname === "/api/desktop/recordings/demo-audio-meeting") return json({ data: { ...audioMeeting, videoUrl: null, audioUrl: "https://player-check.test/clip.mp3", notes: null, meetingNotes: null, transcript: [{ speaker: "rep", text: "Test audio for the player check.", startMs: 0 }] } })
     if (u.pathname.startsWith("/api/")) return json({ data: [] }, 200)
     res.writeHead(404); res.end("not found")
   })
