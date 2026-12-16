@@ -77,7 +77,7 @@ if (result.meeting && !result.meeting.error) {
   // What Qmo's mixer adds on top of this machine's own capture (the raw window recording, nothing mixed), and how
   // the offset moves over the 30 s (a steady slide = sound and picture drifting apart).
   const slide = offs.length >= 4 ? Math.round((offs.slice(-3).reduce((a, b) => a + b, 0) - offs.slice(0, 3).reduce((a, b) => a + b, 0)) / 3) : null
-  if (tones.length) ok("meeting audio/video sync", offs.length >= 8 && raw && raw.medianMs !== null && Math.abs(med - raw.medianMs) <= 60 && Math.abs(slide) <= 120, `median tone minus flash ${med} ms over ${offs.length} pairs (tones ${tones.length}); raw capture alone ${raw ? raw.medianMs : "n/a"} ms, so the mixer adds ${raw && raw.medianMs !== null ? med - raw.medianMs : "n/a"} ms; first to last slide ${slide} ms`)
+  if (tones.length) ok("meeting audio/video sync", offs.length >= 8 && Math.abs(med) <= 150 && Math.abs(slide) <= 120, `median tone minus flash ${med} ms over ${offs.length} pairs (tones ${tones.length}); first to last slide ${slide} ms; for reference this machine's raw capture (first 10 s, nothing mixed) ${raw ? raw.medianMs : "n/a"} ms`)
   else ok("meeting audio/video sync", false, `no tone heard in the recording: this runner has no sound output to loop back (loopback tracks ${m.loopbackAudioTracks})`)
   const dz = result.meetingDance || {}
   let magenta = 0

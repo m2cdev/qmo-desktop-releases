@@ -1,10 +1,11 @@
 // The fake meeting as its own app (its own process), like a real Meet tab in Chrome or the Zoom app: Windows never
 // lists a capturing app's own windows, so a window inside the check itself would not be a fair test there.
-// Commands on stdin, one per line: move, minimize, restore, focus, state, close.
+// Commands over local HTTP (GET http://127.0.0.1:4811/<cmd>; stdin never reaches an Electron app on Windows):
+// move, minimize, restore, focus, state, close.
 import { app, BrowserWindow } from "electron"
 import os from "node:os"
 import path from "node:path"
-import readline from "node:readline"
+import http from "node:http"
 
 app.setPath("userData", path.join(os.tmpdir(), "qmo-fake-meet-" + process.pid))
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required")
@@ -15,13 +16,13 @@ app.whenReady().then(async () => {
   await w.loadFile(path.join(__dirname, "meeting.html"))
   w.focus()
   say({ ready: true })
-  readline.createInterface({ input: process.stdin }).on("line", (l) => {
-    const c = l.trim()
+  http.createServer((q, r) => {
+    const c = String(q.url).slice(1)
     if (c === "focus") w.focus()
     else if (c === "move") { const [x, y] = w.getPosition(); w.setPosition(x + 220, y + 90) }
     else if (c === "minimize") w.minimize()
     else if (c === "restore") { w.restore(); w.focus() }
-    else if (c === "close") { w.destroy(); app.exit(0); return }
-    say({ cmd: c, position: w.getPosition(), minimized: w.isMinimized() })
-  })
+    else if (c === "close") { r.end("{}"); w.destroy(); setTimeout(() => app.exit(0), 100); return }
+    r.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ cmd: c, position: w.getPosition(), minimized: w.isMinimized() }))
+  }).listen(4811, "127.0.0.1")
 })

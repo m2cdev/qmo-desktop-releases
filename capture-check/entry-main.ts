@@ -65,7 +65,7 @@ app.whenReady().then(async () => {
   // The fake meeting runs as its own app (meet-main.ts), the way a real meeting window belongs to Chrome or Zoom.
   let meet: ChildProcess | null = null
   let waiters: Array<(m: any) => void> = []
-  const meetCmd = (c: string) => new Promise<any>((r) => { waiters.push(r); meet?.stdin?.write(c + "\n") })
+  const meetCmd = (c: string) => new Promise<any>((r) => { http.get("http://127.0.0.1:4811/" + c, (res) => { let b = ""; res.on("data", (d) => { b += d }); res.on("end", () => { try { r(JSON.parse(b)) } catch { r({}) } }) }).on("error", (e) => { log("meeting cmd " + c + " " + e); r({}) }) })
   ipcMain.handle("openMeeting", async () => {
     meet = spawn(process.execPath, [path.join(__dirname, "meet-main.js")], { stdio: ["pipe", "pipe", "ignore"] })
     let buf = ""
@@ -73,7 +73,7 @@ app.whenReady().then(async () => {
     await new Promise<any>((r) => { waiters.push(r); setTimeout(() => r({ ready: false }), 20000) }).then((m) => log("meeting app " + JSON.stringify(m)))
     await new Promise((r) => setTimeout(r, 2500))
   })
-  ipcMain.handle("closeMeeting", async () => { meet?.stdin?.write("close\n"); await new Promise((r) => { meet?.once("exit", r); setTimeout(r, 5000) }); meet = null; waiters = [] })
+  ipcMain.handle("closeMeeting", async () => { void meetCmd("close"); await new Promise((r) => { meet?.once("exit", r); setTimeout(r, 5000) }); meet = null; waiters = [] })
   // During the meeting recording (Youssef 2026-12-16 "if I move my screen it records the other screen"): an unrelated
   // app (solid magenta) is opened on top of the meeting and focused, the meeting window is moved, then minimized and
   // brought back. The recording must stay on the meeting the whole time. Timings are from the call.
