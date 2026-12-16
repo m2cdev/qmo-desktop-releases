@@ -83,8 +83,20 @@ async function main() {
     node.connect(out)
     const stream = new MediaStream([...display.getVideoTracks(), ...out.stream.getAudioTracks()])
     await w.qmo.meetingDance()
+    // At 15 s (after the cover closed at 12 s and the move at 13 s): frames per second on the running capture and on a
+    // fresh capture of the same window, to tell a stalled capture from a meeting window that stopped drawing.
+    const countFrames = async (t: MediaStreamTrack, ms: number) => {
+      const r = new (window as any).MediaStreamTrackProcessor({ track: t }).readable.getReader(); let n = 0; const end = performance.now() + ms
+      while (performance.now() < end) { const x: any = await Promise.race([r.read(), sleep(end - performance.now()).then(() => null)]); if (!x || x.done) break; x.value.close(); n++ }
+      r.cancel().catch(() => undefined); t.stop(); return n
+    }
+    const probe = sleep(15000).then(async () => {
+      const running = await countFrames(v.clone(), 2000)
+      const fresh = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 15 }, audio: false }).then((s) => countFrames(s.getVideoTracks()[0], 2000), (e) => String(e))
+      return { runningFramesIn2s: running, freshFramesIn2s: fresh }
+    }).catch((e) => ({ error: String(e) }))
     result.meeting = { defaultMode: d.mode, pickedName: picked?.name ?? null, videoTracks: display.getVideoTracks().length, loopbackAudioTracks: display.getAudioTracks().length, ...(await record("meeting-window", stream, "standard", 30)) }
-    result.meetingDance = await w.qmo.danceResult()
+    result.meetingDance = { ...(await w.qmo.danceResult()), stallProbe: await probe }
     // Move only, same capture: the window moved at 3 s with nothing ever on top of it.
     await w.qmo.meetingMoveOnly()
     result.meetingMove = await record("meeting-move", new MediaStream(display.getVideoTracks()), "standard", 10)
