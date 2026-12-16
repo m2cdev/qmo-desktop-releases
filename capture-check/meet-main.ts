@@ -9,7 +9,6 @@ import http from "node:http"
 
 app.setPath("userData", path.join(os.tmpdir(), "qmo-fake-meet-" + process.pid))
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required")
-app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion")
 const say = (o: object) => process.stdout.write(JSON.stringify(o) + "\n")
 app.whenReady().then(async () => {
   const w = new BrowserWindow({ width: 1280, height: 720, x: 40, y: 40, show: true, title: "Meet - abc-defg-hij", webPreferences: { backgroundThrottling: false } })

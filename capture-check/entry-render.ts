@@ -92,8 +92,9 @@ async function main() {
     }
     const probe = sleep(15000).then(async () => {
       const running = await countFrames(v.clone(), 2000)
-      const fresh = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 15 }, audio: false }).then((s) => countFrames(s.getVideoTracks()[0], 2000), (e) => String(e))
-      return { runningFramesIn2s: running, freshFramesIn2s: fresh }
+      const fresh = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 15 }, audio: false }).then(async (s) => { const t = s.getVideoTracks()[0]; await sleep(1000); return countFrames(t, 3000) }, (e) => String(e))
+      const after = await countFrames(v.clone(), 2000)
+      return { runningFramesIn2s: running, freshFramesIn3sAfterWarmup: fresh, runningFramesIn2sAfterFresh: after }
     }).catch((e) => ({ error: String(e) }))
     result.meeting = { defaultMode: d.mode, pickedName: picked?.name ?? null, videoTracks: display.getVideoTracks().length, loopbackAudioTracks: display.getAudioTracks().length, ...(await record("meeting-window", stream, "standard", 30)) }
     result.meetingDance = { ...(await w.qmo.danceResult()), stallProbe: await probe }
