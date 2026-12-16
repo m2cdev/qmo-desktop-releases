@@ -73,6 +73,8 @@ async function main() {
     const display = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: QUALITY.standard.fps }, audio: true })
     const v = display.getVideoTracks()[0]
     if (v) await sizeForQuality(v, "standard")
+    // Baseline: the same window's own picture and sound, nothing mixed (what this machine's capture alone gives).
+    result.meetingRaw = await record("meeting-raw", new MediaStream(display.getTracks()), "standard", 10)
     // The app's recording mixer (session.ts startRecording + public/qmo-mix-worklet.js); this runner has no mic.
     const mix = new AudioContext(); const out = mix.createMediaStreamDestination()
     await mix.audioWorklet.addModule("qmo-mix-worklet.js")
@@ -146,7 +148,7 @@ async function mixerCheck(): Promise<Record<string, unknown>> {
   }
   // The mixer's own delays: the meeting one 256-sample block, the mic 100 ms more.
   const LM = 256, LD = 256 + 4800
-  const gainOf = (y: Float32Array, part: Float32Array, lag: number, a: number, b: number) => { let yp = 0, pp = 0; for (let i = a * SR; i < b * SR; i++) { const p = part[i - lag] || 0; yp += y[i] * p; pp += p * p } return yp / pp }
+  const gainOf = (y: Float32Array, part: Float32Array, lag: number, a: number, b: number) => { let yp = 0, pp = 0; for (let i = Math.round(a * SR); i < Math.round(b * SR); i++) { const p = part[i - lag] || 0; yp += y[i] * p; pp += p * p } return yp / pp }
   const mic = new Float32Array(LEN); for (let i = 0; i < LEN; i++) mic[i] = rep[i] + bleed[i]
   const y = await render(meeting, mic)
   const loudA = talk([[1, 12]], 0.9, 4, 0), loudB = talk([[1, 12]], 0.9, 5.3, 1.7)

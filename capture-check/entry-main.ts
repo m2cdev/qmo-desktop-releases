@@ -62,15 +62,18 @@ app.whenReady().then(async () => {
     cb(pick ? { video: pick, audio: process.platform === "linux" ? undefined : "loopback" } : {})
   })
   // Meeting window check (Youssef 2026-12-16): a fake Meet window, found and recorded the way the start dialog does.
-  let meetWin: BrowserWindow | null = null
+  // The fake meeting runs as its own app (meet-main.ts), the way a real meeting window belongs to Chrome or Zoom.
+  let meet: ChildProcess | null = null
+  let waiters: Array<(m: any) => void> = []
+  const meetCmd = (c: string) => new Promise<any>((r) => { waiters.push(r); meet?.stdin?.write(c + "\n") })
   ipcMain.handle("openMeeting", async () => {
-    meetWin = new BrowserWindow({ width: 1280, height: 720, x: 40, y: 40, show: true, title: "Meet - abc-defg-hij", webPreferences: { backgroundThrottling: false } })
-    meetWin.on("page-title-updated", (e) => e.preventDefault())
-    await meetWin.loadFile(path.join(__dirname, "meeting.html"))
-    meetWin.focus()
+    meet = spawn(process.execPath, [path.join(__dirname, "meet-main.js")], { stdio: ["pipe", "pipe", "ignore"] })
+    let buf = ""
+    meet.stdout!.on("data", (d) => { buf += d; let i; while ((i = buf.indexOf("\n")) >= 0) { const line = buf.slice(0, i); buf = buf.slice(i + 1); try { const m = JSON.parse(line); waiters.shift()?.(m) } catch { /* not ours */ } } })
+    await new Promise<any>((r) => { waiters.push(r); setTimeout(() => r({ ready: false }), 20000) }).then((m) => log("meeting app " + JSON.stringify(m)))
     await new Promise((r) => setTimeout(r, 2500))
   })
-  ipcMain.handle("closeMeeting", () => { meetWin?.close(); meetWin = null })
+  ipcMain.handle("closeMeeting", async () => { meet?.stdin?.write("close\n"); await new Promise((r) => { meet?.once("exit", r); setTimeout(r, 5000) }); meet = null; waiters = [] })
   // During the meeting recording (Youssef 2026-12-16 "if I move my screen it records the other screen"): an unrelated
   // app (solid magenta) is opened on top of the meeting and focused, the meeting window is moved, then minimized and
   // brought back. The recording must stay on the meeting the whole time. Timings are from the call.
@@ -83,11 +86,11 @@ app.whenReady().then(async () => {
       cover = new BrowserWindow({ width: 1400, height: 820, x: 0, y: 0, show: true, title: "Unrelated app", backgroundColor: "#ff00ff" })
       void cover.loadURL("data:text/html,<body style='margin:0;background:%23ff00ff'><h1>Unrelated app</h1></body>"); cover.focus(); log("dance: cover on top")
     })
-    at(12000, () => { cover?.close(); cover = null; meetWin?.focus(); log("dance: cover closed") })
-    at(13000, () => { const [x, y] = meetWin!.getPosition(); meetWin!.setPosition(x + 220, y + 90); dance.moved = meetWin!.getPosition(); log("dance: moved " + dance.moved) })
-    at(17000, async () => { dance.listedBefore = await listed(); meetWin!.minimize(); log("dance: minimized") })
-    at(19000, async () => { dance.minimizedReally = meetWin!.isMinimized(); dance.listedWhileMinimized = await listed(); log("dance: listed while minimized " + dance.listedWhileMinimized) })
-    at(21000, async () => { meetWin!.restore(); meetWin!.focus(); await new Promise((r) => setTimeout(r, 800)); dance.listedAfterRestore = await listed(); log("dance: restored, listed " + dance.listedAfterRestore) })
+    at(12000, async () => { cover?.close(); cover = null; await meetCmd("focus"); log("dance: cover closed") })
+    at(13000, async () => { dance.moved = (await meetCmd("move")).position; log("dance: moved " + dance.moved) })
+    at(17000, async () => { dance.listedBefore = await listed(); await meetCmd("minimize"); log("dance: minimized") })
+    at(19000, async () => { dance.minimizedReally = (await meetCmd("state")).minimized; dance.listedWhileMinimized = await listed(); log("dance: listed while minimized " + dance.listedWhileMinimized) })
+    at(21000, async () => { await meetCmd("restore"); await new Promise((r) => setTimeout(r, 800)); dance.listedAfterRestore = await listed(); log("dance: restored, listed " + dance.listedAfterRestore) })
   })
   ipcMain.handle("danceResult", () => dance)
   ipcMain.handle("sources", async () => {
@@ -112,6 +115,6 @@ app.whenReady().then(async () => {
     try { chrome?.kill() } catch { /* gone */ }
     bridge.close(); server.close(); setTimeout(() => app.exit(0), 500)
   })
-  setTimeout(() => { log("TIMEOUT"); try { chrome?.kill() } catch { /* gone */ } app.exit(2) }, 8 * 60_000)
+  setTimeout(() => { log("TIMEOUT"); try { chrome?.kill(); meet?.kill() } catch { /* gone */ } app.exit(2) }, 8 * 60_000)
   await win.loadFile(path.join(__dirname, "render.html"))
 })

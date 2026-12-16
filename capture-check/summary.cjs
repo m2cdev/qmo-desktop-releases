@@ -43,6 +43,23 @@ if (result["slide-high"]?.probe?.video) {
   const v = result["slide-high"].probe.video
   ok("high size", v.width === 2462 && v.height === 1600, `${v.width}x${v.height} (3024x1964 fitted to 2560x1600)`)
 }
+// Flash (picture) and tone (sound) times in a recording of the fake meeting, and tone minus flash per beat.
+function syncOf(f) {
+  let flashes = [], tones = [], err
+  try {
+    const vs = execFileSync(ffmpeg, ["-v", "error", "-i", f, "-vf", "signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-", "-an", "-f", "null", "-"], { maxBuffer: 64 << 20 }).toString()
+    let prev = 0, ts = 0
+    for (const line of vs.split("\n")) {
+      const t = line.match(/pts_time:([\d.]+)/); if (t) ts = Number(t[1])
+      const y = line.match(/YAVG=([\d.]+)/); if (y) { const v = Number(y[1]); if (v > 180 && prev <= 180) flashes.push(ts); prev = v }
+    }
+    const r = require("node:child_process").spawnSync(ffmpeg, ["-v", "info", "-i", f, "-vn", "-af", "silencedetect=n=-35dB:d=0.3", "-f", "null", "-"], { encoding: "utf8", maxBuffer: 64 << 20 })
+    tones = [...String(r.stderr).matchAll(/silence_end: ([\d.]+)/g)].map((x) => Number(x[1]))
+  } catch (e) { err = String(e) }
+  const offs = flashes.map((fl) => { const near = tones.reduce((b, t) => (Math.abs(t - fl) < Math.abs(b - fl) ? t : b), Infinity); return Math.abs(near - fl) < 0.8 ? Math.round((near - fl) * 1000) : null }).filter((x) => x !== null)
+  const med = offs.length ? [...offs].sort((a, b) => a - b)[Math.floor(offs.length / 2)] : null
+  return { flashes, tones, sync: { flashes: flashes.length, tones: tones.length, offsetsMs: offs, medianMs: med, error: err } }
+}
 // Meeting window (Youssef 2026-12-16): the default picks the meeting window, the file has picture AND sound for the
 // whole length, and the flashes line up with the tones (audio/video sync).
 if (result.meeting && !result.meeting.error) {
@@ -51,28 +68,16 @@ if (result.meeting && !result.meeting.error) {
   ok("meeting has video and audio streams", Boolean(p.video && p.audio), `video ${p.video?.codec_name} ${p.video?.width}x${p.video?.height}, audio ${p.audio?.codec_name || "none"}, loopback tracks ${m.loopbackAudioTracks}`)
   const dur = Number(p.format?.duration || 0)
   ok("meeting duration", dur >= 27 && dur <= 33, `${dur.toFixed(2)} s of 30`)
-  let flashes = [], tones = []
-  try {
-    const vs = execFileSync(ffmpeg, ["-v", "error", "-i", f, "-vf", "signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-", "-an", "-f", "null", "-"], { maxBuffer: 64 << 20 }).toString()
-    let prev = 0, ts = 0
-    for (const line of vs.split("\n")) {
-      const t = line.match(/pts_time:([\d.]+)/); if (t) ts = Number(t[1])
-      const y = line.match(/YAVG=([\d.]+)/); if (y) { const v = Number(y[1]); if (v > 180 && prev <= 180) flashes.push(ts); prev = v }
-    }
-  } catch (e) { m.flashError = String(e) }
-  try {
-    const as = execFileSync(ffmpeg, ["-v", "info", "-i", f, "-vn", "-af", "silencedetect=n=-35dB:d=0.3", "-f", "null", "-"], { stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 << 20 })
-    void as
-  } catch (e) { /* ffmpeg logs to stderr */ }
-  try {
-    const r = require("node:child_process").spawnSync(ffmpeg, ["-v", "info", "-i", f, "-vn", "-af", "silencedetect=n=-35dB:d=0.3", "-f", "null", "-"], { encoding: "utf8", maxBuffer: 64 << 20 })
-    tones = [...String(r.stderr).matchAll(/silence_end: ([\d.]+)/g)].map((x) => Number(x[1]))
-  } catch (e) { m.toneError = String(e) }
-  const offs = flashes.map((fl) => { const near = tones.reduce((b, t) => (Math.abs(t - fl) < Math.abs(b - fl) ? t : b), Infinity); return Math.abs(near - fl) < 0.8 ? Math.round((near - fl) * 1000) : null }).filter((x) => x !== null)
-  const med = offs.length ? [...offs].sort((a, b) => a - b)[Math.floor(offs.length / 2)] : null
-  m.sync = { flashes: flashes.length, tones: tones.length, offsetsMs: offs, medianMs: med }
+  const { flashes, tones, sync } = syncOf(f)
+  m.sync = sync
+  const offs = sync.offsetsMs, med = sync.medianMs
+  const raw = result.meetingRaw && result.meetingRaw.file ? syncOf(path.join(out, result.meetingRaw.file)).sync : null
+  if (result.meetingRaw) result.meetingRaw.sync = raw
   ok("meeting picture flashes seen", flashes.length >= 10, `${flashes.length} flashes`)
-  if (tones.length) ok("meeting audio/video sync", offs.length >= 8 && Math.abs(med) <= 150, `median tone minus flash ${med} ms over ${offs.length} pairs (tones ${tones.length})`)
+  // What Qmo's mixer adds on top of this machine's own capture (the raw window recording, nothing mixed), and how
+  // the offset moves over the 30 s (a steady slide = sound and picture drifting apart).
+  const slide = offs.length >= 4 ? Math.round((offs.slice(-3).reduce((a, b) => a + b, 0) - offs.slice(0, 3).reduce((a, b) => a + b, 0)) / 3) : null
+  if (tones.length) ok("meeting audio/video sync", offs.length >= 8 && raw && raw.medianMs !== null && Math.abs(med - raw.medianMs) <= 60 && Math.abs(slide) <= 120, `median tone minus flash ${med} ms over ${offs.length} pairs (tones ${tones.length}); raw capture alone ${raw ? raw.medianMs : "n/a"} ms, so the mixer adds ${raw && raw.medianMs !== null ? med - raw.medianMs : "n/a"} ms; first to last slide ${slide} ms`)
   else ok("meeting audio/video sync", false, `no tone heard in the recording: this runner has no sound output to loop back (loopback tracks ${m.loopbackAudioTracks})`)
   const dz = result.meetingDance || {}
   let magenta = 0
