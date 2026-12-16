@@ -8,6 +8,9 @@ import path from "node:path"
 import { startTabBridge } from "../../app/src/main/tab-bridge"
 import { faststartFile } from "../../app/src/main/mp4-faststart"
 
+// The app's own rule (src/main/index.ts setDisplayMediaRequestHandler): the picked source, a closed pick refused.
+let chosenSourceId: string | null = null
+
 if (process.platform === "darwin") app.commandLine.appendSwitch("enable-features", "MacLoopbackAudioForScreenShare,MacSckSystemAudioLoopbackOverride")
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required")
 app.commandLine.appendSwitch("disable-features", "WebRtcHideLocalIpsWithMdns")
@@ -50,10 +53,49 @@ app.whenReady().then(async () => {
   const slide = fs.readFileSync(path.join(__dirname, "slide.html"))
   const server = http.createServer((_q, r) => { r.writeHead(200, { "content-type": "text/html" }).end(slide) }).listen(4810, "127.0.0.1")
   session.defaultSession.setDisplayMediaRequestHandler(async (_req, cb) => {
-    const sources = await desktopCapturer.getSources({ types: ["screen"] }).catch((e) => { log("sources error " + e); return [] })
-    log("screens " + sources.map((s) => s.id).join(","))
-    cb(sources[0] ? { video: sources[0], audio: process.platform === "linux" ? undefined : "loopback" } : {})
+    const sources = await desktopCapturer.getSources({ types: ["window", "screen"] }).catch((e) => { log("sources error " + e); return [] })
+    const screens = sources.filter((s) => s.id.startsWith("screen"))
+    log("screens " + screens.map((s) => s.id).join(",") + " chosen " + chosenSourceId)
+    const chosen = chosenSourceId ? sources.find((s) => s.id === chosenSourceId) : undefined
+    if (chosenSourceId && !chosen) { log("chosen source gone: refused"); cb({}); return }
+    const pick = chosen ?? screens[0]
+    cb(pick ? { video: pick, audio: process.platform === "linux" ? undefined : "loopback" } : {})
   })
+  // Meeting window check (Youssef 2026-12-16): a fake Meet window, found and recorded the way the start dialog does.
+  let meetWin: BrowserWindow | null = null
+  ipcMain.handle("openMeeting", async () => {
+    meetWin = new BrowserWindow({ width: 1280, height: 720, x: 40, y: 40, show: true, title: "Meet - abc-defg-hij", webPreferences: { backgroundThrottling: false } })
+    meetWin.on("page-title-updated", (e) => e.preventDefault())
+    await meetWin.loadFile(path.join(__dirname, "meeting.html"))
+    meetWin.focus()
+    await new Promise((r) => setTimeout(r, 2500))
+  })
+  ipcMain.handle("closeMeeting", () => { meetWin?.close(); meetWin = null })
+  // During the meeting recording (Youssef 2026-12-16 "if I move my screen it records the other screen"): an unrelated
+  // app (solid magenta) is opened on top of the meeting and focused, the meeting window is moved, then minimized and
+  // brought back. The recording must stay on the meeting the whole time. Timings are from the call.
+  const dance: Record<string, unknown> = {}
+  const listed = async () => (await desktopCapturer.getSources({ types: ["window"], thumbnailSize: { width: 0, height: 0 } })).some((s) => s.id === chosenSourceId)
+  ipcMain.handle("meetingDance", () => {
+    const at = (ms: number, f: () => unknown) => setTimeout(() => { Promise.resolve(f()).catch((e) => log("dance error " + e)) }, ms)
+    let cover: BrowserWindow | null = null
+    at(6000, () => {
+      cover = new BrowserWindow({ width: 1400, height: 820, x: 0, y: 0, show: true, title: "Unrelated app", backgroundColor: "#ff00ff" })
+      void cover.loadURL("data:text/html,<body style='margin:0;background:%23ff00ff'><h1>Unrelated app</h1></body>"); cover.focus(); log("dance: cover on top")
+    })
+    at(12000, () => { cover?.close(); cover = null; meetWin?.focus(); log("dance: cover closed") })
+    at(13000, () => { const [x, y] = meetWin!.getPosition(); meetWin!.setPosition(x + 220, y + 90); dance.moved = meetWin!.getPosition(); log("dance: moved " + dance.moved) })
+    at(17000, async () => { dance.listedBefore = await listed(); meetWin!.minimize(); log("dance: minimized") })
+    at(19000, async () => { dance.minimizedReally = meetWin!.isMinimized(); dance.listedWhileMinimized = await listed(); log("dance: listed while minimized " + dance.listedWhileMinimized) })
+    at(21000, async () => { meetWin!.restore(); meetWin!.focus(); await new Promise((r) => setTimeout(r, 800)); dance.listedAfterRestore = await listed(); log("dance: restored, listed " + dance.listedAfterRestore) })
+  })
+  ipcMain.handle("danceResult", () => dance)
+  ipcMain.handle("sources", async () => {
+    const own = win.getMediaSourceId()
+    const list = await desktopCapturer.getSources({ types: ["window", "screen"], thumbnailSize: { width: 32, height: 20 } })
+    return list.filter((s) => s.id !== own).map((s) => ({ id: s.id, name: s.name, kind: s.id.startsWith("screen") ? "screen" : "window", thumbnail: "" }))
+  })
+  ipcMain.handle("choose", (_e, id: string | null) => { chosenSourceId = id })
   const win = new BrowserWindow({ width: 900, height: 700, show: true, webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: false } })
   const bridge = await startTabBridge((m) => { log("ext->app " + m.type); win.webContents.send("tab:signal", m) })
   log("bridge port " + bridge.port)

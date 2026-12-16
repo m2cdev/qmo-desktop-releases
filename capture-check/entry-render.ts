@@ -1,6 +1,7 @@
 // Capture check renderer: the app's own quality code (capture-quality.ts) and tab receiver (tab-receiver.ts).
 import { AUDIO_TYPES, fitSize, QUALITY, sizeForQuality, videoTypes, type RecordQuality } from "../../app/src/renderer/src/lib/capture-quality"
 import { tabReceiver } from "../../app/src/renderer/src/lib/tab-receiver"
+import { defaultCapture, orderSources } from "../../app/src/renderer/src/lib/source-pick"
 
 const w = window as any
 const log = (s: string) => w.qmo.log(s)
@@ -60,6 +61,41 @@ async function main() {
     cv.stop()
   }
 
+  // 1b. The meeting window, picked by the app's own default (source-pick.ts), its picture with the computer's sound mixed
+  //     the way the app records (an AudioContext mix, session.ts startRecording). Flash + tone every 2 s for sync.
+  try {
+    await w.qmo.openMeeting()
+    const list = orderSources(await w.qmo.sources())
+    const d = defaultCapture(list, false)
+    const picked = list.find((x) => x.id === d.sourceId)
+    log("meeting default " + JSON.stringify(d) + " " + (picked?.name ?? ""))
+    await w.qmo.choose(d.sourceId)
+    const display = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: QUALITY.standard.fps }, audio: true })
+    const v = display.getVideoTracks()[0]
+    if (v) await sizeForQuality(v, "standard")
+    // The app's recording mixer (session.ts startRecording + public/qmo-mix-worklet.js); this runner has no mic.
+    const mix = new AudioContext(); const out = mix.createMediaStreamDestination()
+    await mix.audioWorklet.addModule("qmo-mix-worklet.js")
+    const node = new AudioWorkletNode(mix, "qmo-mix", { numberOfInputs: 2, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 1, channelCountMode: "explicit" })
+    if (display.getAudioTracks().length) mix.createMediaStreamSource(new MediaStream(display.getAudioTracks())).connect(node, 0, 0)
+    node.connect(out)
+    const stream = new MediaStream([...display.getVideoTracks(), ...out.stream.getAudioTracks()])
+    await w.qmo.meetingDance()
+    result.meeting = { defaultMode: d.mode, pickedName: picked?.name ?? null, videoTracks: display.getVideoTracks().length, loopbackAudioTracks: display.getAudioTracks().length, ...(await record("meeting-window", stream, "standard", 30)) }
+    display.getTracks().forEach((t) => t.stop()); await mix.close()
+    result.meetingDance = await w.qmo.danceResult()
+    // A picked window that closed is refused, never swapped for the whole screen.
+    const gone = list.find((x) => x.id === d.sourceId)!.id
+    await w.qmo.closeMeeting(); await sleep(1000)
+    await w.qmo.choose(gone)
+    result.meetingClosed = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true }).then((s) => { s.getTracks().forEach((t) => t.stop()); return "captured (wrong)" }, (e) => "refused: " + String(e))
+    await w.qmo.choose(null)
+  } catch (e) { result.meeting = { error: String(e) }; log("meeting error " + e) }
+
+  // 1c. The recording mixer in this machine's Chromium (offline render of the app's worklet): a meeting on speakers
+  //     that the mic hears again 140 ms later (the double audio), the rep talking alone and over it, two loud sides.
+  try { result.mixer = await mixerCheck() } catch (e) { result.mixer = { error: String(e) }; log("mixer error " + e) }
+
   // 2. The real screen, scaled by the app's own sizeForQuality.
   try {
     const display = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: QUALITY.standard.fps }, audio: true })
@@ -86,5 +122,43 @@ async function main() {
   } catch (e) { result.tab = { error: String(e) }; log("tab error " + e) }
 
   w.qmo.done(result)
+}
+async function mixerCheck(): Promise<Record<string, unknown>> {
+  const SR = 48000, LEN = 14 * SR
+  let seed = 7
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff) * 2 - 1
+  const T = Math.exp((-2 * Math.PI * 1500) / SR), TG = Math.sqrt((1 + T) / (1 - T))
+  const talk = (spans: number[][], level: number, hz: number, ph: number) => {
+    const x = new Float32Array(LEN)
+    for (const [a, b] of spans) { let lp = 0; for (let i = a * SR; i < b * SR; i++) { lp = T * lp + (1 - T) * rnd(); x[i] = lp * TG * level * (0.55 + 0.45 * Math.sin((2 * Math.PI * hz * i) / SR + ph)) } }
+    return x
+  }
+  const meeting = talk([[1, 5], [9, 12]], 0.12, 4, 0), rep = talk([[6, 8], [10, 11.5]], 0.1, 5.3, 1.7)
+  const bleed = new Float32Array(LEN)
+  for (const [ms, g] of [[40, 0.45], [47, 0.2], [63, -0.1]]) { const dl = Math.round((ms / 1000) * SR); for (let i = dl; i < LEN; i++) bleed[i] += meeting[i - dl] * g }
+  const render = async (a: Float32Array, b: Float32Array) => {
+    const ctx = new OfflineAudioContext(1, LEN + SR, SR)
+    await ctx.audioWorklet.addModule("qmo-mix-worklet.js")
+    const node = new AudioWorkletNode(ctx, "qmo-mix", { numberOfInputs: 2, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 1, channelCountMode: "explicit" })
+    for (const [x, input] of [[a, 0], [b, 1]] as const) { const buf = ctx.createBuffer(1, LEN, SR); buf.copyToChannel(x, 0); const s = ctx.createBufferSource(); s.buffer = buf; s.connect(node, 0, input); s.start() }
+    node.connect(ctx.destination)
+    return (await ctx.startRendering()).getChannelData(0)
+  }
+  // The mixer's own delays: the meeting one 256-sample block, the mic 100 ms more.
+  const LM = 256, LD = 256 + 4800
+  const gainOf = (y: Float32Array, part: Float32Array, lag: number, a: number, b: number) => { let yp = 0, pp = 0; for (let i = a * SR; i < b * SR; i++) { const p = part[i - lag] || 0; yp += y[i] * p; pp += p * p } return yp / pp }
+  const mic = new Float32Array(LEN); for (let i = 0; i < LEN; i++) mic[i] = rep[i] + bleed[i]
+  const y = await render(meeting, mic)
+  const loudA = talk([[1, 12]], 0.9, 4, 0), loudB = talk([[1, 12]], 0.9, 5.3, 1.7)
+  const z = await render(loudA, loudB)
+  let peak = 0; for (const v of z) peak = Math.max(peak, Math.abs(v))
+  const r = (v: number) => Math.round(v * 1000) / 1000
+  const out = {
+    echoCopyGainMeetingAlone: r(gainOf(y, bleed, LD, 3.1, 5)), echoCopyGainBothTalk: r(gainOf(y, bleed, LD, 10.2, 11.5)),
+    meetingGain: r(gainOf(y, meeting, LM, 3, 5)), repGainAlone: r(gainOf(y, rep, LD, 6.2, 8)), repGainBothTalk: r(gainOf(y, rep, LD, 10.2, 11.5)),
+    loudPeak: r(peak), plainSumPeak: r(Math.max(...Array.from({ length: 2000 }, (_, k) => Math.abs(loudA[SR + k * 200] + loudB[SR + k * 200])))),
+  }
+  log("mixer " + JSON.stringify(out))
+  return out
 }
 void main()

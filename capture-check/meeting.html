@@ -1,0 +1,14 @@
+<!doctype html><html><head><title>Meet - abc-defg-hij</title><style>html,body{margin:0;height:100%;background:#202124;color:#fff;font:28px Arial}#f{position:fixed;inset:0;background:#fff;display:none}#t{position:absolute;left:40px;top:40px}#n{position:absolute;right:40px;bottom:30px;font-size:40px}.tile{position:absolute;width:300px;height:200px;border-radius:12px;background:#3c4043;display:flex;align-items:center;justify-content:center}</style></head>
+<body><div id="t">Qmo capture check: fake Google Meet window</div><div class="tile" style="left:60px;top:140px">Rep</div><div class="tile" style="left:400px;top:140px">Prospect</div><div id="n">0</div><div id="f"></div>
+<script>
+// Every 2 s: the whole window flashes white for 120 ms AND a 1 kHz tone plays for 120 ms, both scheduled for the same instant,
+// so the recording's picture and sound can be lined up (audio/video sync).
+const ctx = new AudioContext(); const f = document.getElementById("f"); const n = document.getElementById("n"); let k = 0
+setInterval(() => { n.textContent = String(++k) }, 1000 / 15)
+function beat() {
+  const o = ctx.createOscillator(), g = ctx.createGain(); o.frequency.value = 1000; g.gain.value = 0.8; o.connect(g).connect(ctx.destination)
+  const t = ctx.currentTime + 0.05; o.start(t); o.stop(t + 0.12)
+  setTimeout(() => { f.style.display = "block"; setTimeout(() => { f.style.display = "none" }, 120) }, 50 + (ctx.outputLatency || 0) * 1000)
+}
+ctx.resume().then(() => setInterval(beat, 2000))
+</script></body></html>
