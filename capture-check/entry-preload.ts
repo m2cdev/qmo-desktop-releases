@@ -14,4 +14,5 @@ contextBridge.exposeInMainWorld("qmo", {
   choose: (id: string | null) => ipcRenderer.invoke("choose", id),
   meetingDance: () => ipcRenderer.invoke("meetingDance"),
   danceResult: () => ipcRenderer.invoke("danceResult"),
+  meetingMoveOnly: () => ipcRenderer.invoke("meetingMoveOnly"),
 })

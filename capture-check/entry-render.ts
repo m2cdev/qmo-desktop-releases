@@ -84,8 +84,11 @@ async function main() {
     const stream = new MediaStream([...display.getVideoTracks(), ...out.stream.getAudioTracks()])
     await w.qmo.meetingDance()
     result.meeting = { defaultMode: d.mode, pickedName: picked?.name ?? null, videoTracks: display.getVideoTracks().length, loopbackAudioTracks: display.getAudioTracks().length, ...(await record("meeting-window", stream, "standard", 30)) }
-    display.getTracks().forEach((t) => t.stop()); await mix.close()
     result.meetingDance = await w.qmo.danceResult()
+    // Move only, same capture: the window moved at 3 s with nothing ever on top of it.
+    await w.qmo.meetingMoveOnly()
+    result.meetingMove = await record("meeting-move", new MediaStream(display.getVideoTracks()), "standard", 10)
+    display.getTracks().forEach((t) => t.stop()); await mix.close()
     // A picked window that closed is refused, never swapped for the whole screen.
     const gone = list.find((x) => x.id === d.sourceId)!.id
     await w.qmo.closeMeeting(); await sleep(1000)

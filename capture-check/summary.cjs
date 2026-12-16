@@ -88,6 +88,10 @@ if (result.meeting && !result.meeting.error) {
   ok("an unrelated app on top of the meeting never shows in the recording", magenta === 0 && !m.coverError, `${magenta} frames of the magenta cover window${m.coverError ? " " + m.coverError : ""}`)
   ok("meeting window moved mid-recording, still recorded", Array.isArray(dz.moved) && flashes.some((t) => t > 14 && t < 17), `moved to ${dz.moved}, flashes after the move at ${flashes.filter((t) => t > 13 && t < 17).map((t) => t.toFixed(1)).join(",")}`)
   ok("minimized meeting window: reported honestly", dz.minimizedReally !== undefined, `listed before ${dz.listedBefore}, minimized ${dz.minimizedReally}, listed while minimized ${dz.listedWhileMinimized} (the app's notice shows when false), listed after restore ${dz.listedAfterRestore}; flashes during 17-21 s: ${flashes.filter((t) => t > 17.5 && t < 21).length}`)
+  if (result.meetingMove && result.meetingMove.file) {
+    const mv = syncOf(path.join(out, result.meetingMove.file))
+    ok("meeting window moved with nothing on top: picture keeps going", mv.flashes.filter((t) => t > 3.5).length >= 2, `flashes at ${mv.flashes.map((t) => t.toFixed(1)).join(",")} (moved at 3 s)`)
+  }
   ok("closed meeting window refused (never the whole screen)", /^refused/.test(result.meetingClosed || ""), String(result.meetingClosed))
 } else ok("meeting", false, result.meeting ? result.meeting.error : "missing")
 const mx = result.mixer || {}

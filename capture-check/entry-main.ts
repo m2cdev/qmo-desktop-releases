@@ -92,6 +92,8 @@ app.whenReady().then(async () => {
     at(19000, async () => { dance.minimizedReally = (await meetCmd("state")).minimized; dance.listedWhileMinimized = await listed(); log("dance: listed while minimized " + dance.listedWhileMinimized) })
     at(21000, async () => { await meetCmd("restore"); await new Promise((r) => setTimeout(r, 800)); dance.listedAfterRestore = await listed(); log("dance: restored, listed " + dance.listedAfterRestore) })
   })
+  // Move only (no cover window): is a moved window's picture kept on its own?
+  ipcMain.handle("meetingMoveOnly", () => { setTimeout(() => { void meetCmd("move").then((m) => log("move-only: moved " + m.position)) }, 3000) })
   ipcMain.handle("danceResult", () => dance)
   ipcMain.handle("sources", async () => {
     const own = win.getMediaSourceId()
