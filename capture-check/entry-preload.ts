@@ -8,4 +8,11 @@ contextBridge.exposeInMainWorld("qmo", {
   save: (n: string, b: ArrayBuffer) => ipcRenderer.invoke("save", n, b),
   startTab: () => ipcRenderer.invoke("startTab"),
   done: (r: unknown) => ipcRenderer.send("done", r),
+  openMeeting: () => ipcRenderer.invoke("openMeeting"),
+  closeMeeting: () => ipcRenderer.invoke("closeMeeting"),
+  sources: () => ipcRenderer.invoke("sources"),
+  choose: (id: string | null) => ipcRenderer.invoke("choose", id),
+  meetingDance: () => ipcRenderer.invoke("meetingDance"),
+  danceResult: () => ipcRenderer.invoke("danceResult"),
+  meetingMoveOnly: () => ipcRenderer.invoke("meetingMoveOnly"),
 })
