@@ -63,8 +63,10 @@ const popupAction = async (tabTarget: string, click?: string, read?: string) => 
   for (let i = 0; i < 30 && !p; i++) { p = (await targets()).find((x: any) => String(x.url).endsWith("/popup.html")); if (!p) await sleep(100) }
   if (!p) return "no popup"
   const ps = await attach(p.targetId)
-  await sleep(500)
-  const shown = await ev(ps, `[...document.querySelectorAll('main section')].filter(s=>!s.hidden).map(s=>s.id).join(',')`)
+  // A slow runner (Apple silicon, 3 cores) can take seconds to render the popup: wait for it (or for it to close itself).
+  let shown: any = ""
+  for (let i = 0; i < 60 && !shown; i++) { await sleep(100); shown = await ev(ps, `[...document.querySelectorAll('main section')].filter(s=>!s.hidden).map(s=>s.id).join(',')`); if (shown === undefined) break }
+  await sleep(400)
   const said = read ? await ev(ps, read) : ""
   if (click) await ev(ps, `document.getElementById(${JSON.stringify(click)}).click()`)
   await sleep(click ? 900 : 300)
