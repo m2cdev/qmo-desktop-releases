@@ -2,7 +2,7 @@
 # extension ... if I end a meeting from the desktop app, it automatically ends it from the extension as well").
 # Loads Qmo for Chrome from qmo-desktop/extension into the runner's real Chrome and drives it against the desktop's
 # real tab bridge (src/main/tab-bridge.ts): desktop Record (with and without Chrome's one click), desktop End,
-# Stop in Chrome, Record this tab in Chrome, Cancel, desktop restart, idle link. It records 3 s of what arrives.
+# Stop in Chrome, Record this tab in Chrome, Cancel, desktop restart, idle link. It records 5 s of what arrives (moving picture, at least 5 fps on the slowest runner).
 #
 #   gh workflow run tab-sync-check.yml --repo m2cdev/qmo-desktop-releases -f ref=<branch or sha>
 

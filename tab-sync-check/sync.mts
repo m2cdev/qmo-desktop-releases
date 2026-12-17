@@ -70,11 +70,12 @@ const popupAction = async (tabTarget: string, click?: string, read?: string) => 
   return read ? `${shown} | ${said}${after ? " | " + after : ""}` : after ? `${shown} | ${after}` : shown
 }
 const frames = async () => Number(await ev(recvS, `(async()=>{if(!window.pc)return 0;let n=0;(await window.pc.getStats()).forEach(r=>{if(r.type==='inbound-rtp'&&r.kind==='video')n=r.framesDecoded||0});return n-(window.nf0||0)})()`))
-const live = async (ms = 8000) => until(async () => (await frames()) > 20, ms)
+// GitHub's Apple silicon runner (3 cores, no GPU) decodes a 1960x1100 share at 8 to 22 fps: give it 15 s to show 20 frames.
+const live = async (ms = 15000) => until(async () => (await frames()) > 20, ms)
 const recording = async (label: string) => {
-  const r = await ev(recvS, `(async()=>{const t=window.trk;if(!t)return 'no track';const rec=new MediaRecorder(new MediaStream([t]),{mimeType:'video/webm;codecs=vp8',videoBitsPerSecond:8e6});const ch=[];rec.ondataavailable=e=>ch.push(e.data);const fd=async()=>{let n=0;(await window.pc.getStats()).forEach(r=>{if(r.type==='inbound-rtp'&&r.kind==='video')n=r.framesDecoded||0});return n};const f0=await fd();rec.start(500);await new Promise(r=>setTimeout(r,3000));rec.stop();await new Promise(r=>rec.onstop=r);const b=new Blob(ch);return JSON.stringify({bytes:b.size,w:window.v.videoWidth,h:window.v.videoHeight,fps:Math.round(((await fd())-f0)/3)})})()`)
+  const r = await ev(recvS, `(async()=>{const t=window.trk;if(!t)return 'no track';const rec=new MediaRecorder(new MediaStream([t]),{mimeType:'video/webm;codecs=vp8',videoBitsPerSecond:2e6});const ch=[];rec.ondataavailable=e=>ch.push(e.data);const fd=async()=>{let n=0;(await window.pc.getStats()).forEach(r=>{if(r.type==='inbound-rtp'&&r.kind==='video')n=r.framesDecoded||0});return n};const f0=await fd();rec.start(1000);await new Promise(r=>setTimeout(r,5000));rec.stop();await new Promise(r=>rec.onstop=r);const b=new Blob(ch);return JSON.stringify({bytes:b.size,w:window.v.videoWidth,h:window.v.videoHeight,fps:Math.round(((await fd())-f0)/5)})})()`)
   log(`${label} recording: ${r}`)
-  try { const j = JSON.parse(String(r)); return j.bytes > 50_000 && j.w > 0 && j.fps >= 15 ? r : "" } catch { return "" }
+  try { const j = JSON.parse(String(r)); return j.bytes > 20_000 && j.w > 0 && j.fps >= 5 ? r : "" } catch { return "" }
 }
 
 // 1. The extension finds Qmo Desktop by itself.
