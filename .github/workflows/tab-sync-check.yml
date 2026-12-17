@@ -1,0 +1,56 @@
+# One control check (Youssef 2026-12-17: "click record from the desktop app and it automatically records in the
+# extension ... if I end a meeting from the desktop app, it automatically ends it from the extension as well").
+# Loads Qmo for Chrome from qmo-desktop/extension into the runner's real Chrome and drives it against the desktop's
+# real tab bridge (src/main/tab-bridge.ts): desktop Record (with and without Chrome's one click), desktop End,
+# Stop in Chrome, Record this tab in Chrome, Cancel, desktop restart, idle link. It records 3 s of what arrives.
+#
+#   gh workflow run tab-sync-check.yml --repo m2cdev/qmo-desktop-releases -f ref=<branch or sha>
+
+name: tab-sync-check
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "qmo-desktop ref"
+        required: false
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: check
+      - uses: actions/checkout@v4
+        with:
+          repository: m2cdev/qmo-desktop
+          ref: ${{ inputs.ref || 'main' }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          path: app
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Harness
+        shell: bash
+        run: |
+          mkdir run && cp check/tab-sync-check/sync.mts app/src/main/tab-bridge.ts run/
+          cd run && npm init -y >/dev/null && npm i ws@8 --no-audit --no-fund >/dev/null
+          node -e "const m=require('../app/extension/manifest.json'); console.log('extension', m.version, m.permissions.join(','))"
+      - name: Chrome version
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version; else powershell -c "(Get-Item 'C:\Program Files\Google\Chrome\Application\chrome.exe').VersionInfo.ProductVersion"; fi
+      - name: Both directions in real Chrome
+        shell: bash
+        working-directory: run
+        run: node --experimental-strip-types sync.mts "$GITHUB_WORKSPACE/app/extension"
