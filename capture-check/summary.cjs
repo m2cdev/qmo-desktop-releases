@@ -57,10 +57,16 @@ function syncOf(f) {
   let flashes = [], tones = [], err
   try {
     const vs = execFileSync(ffmpeg, ["-v", "error", "-i", f, "-vf", "signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-", "-an", "-f", "null", "-"], { maxBuffer: 64 << 20 }).toString()
-    let prev = 0, ts = 0
+    // A flash is a jump of 60+ in brightness over the picture just before it, to 150+. Not a fixed "180": a window moved
+    // partly off the screen (Windows runner 1024x768, window 1010 wide moved to x=260) records its off-screen part
+    // black, so its full white flash averaged 175 and read as "no flash" though it was there, on time (2026-12-17).
+    let base = null, inFlash = false, ts = 0
     for (const line of vs.split("\n")) {
       const t = line.match(/pts_time:([\d.]+)/); if (t) ts = Number(t[1])
-      const y = line.match(/YAVG=([\d.]+)/); if (y) { const v = Number(y[1]); if (v > 180 && prev <= 180) flashes.push(ts); prev = v }
+      const y = line.match(/YAVG=([\d.]+)/); if (!y) continue
+      const v = Number(y[1])
+      if (base === null) { base = v; continue }
+      if (!inFlash && v - base > 60 && v > 150) { flashes.push(ts); inFlash = true } else if (inFlash) { if (v < base + 30) { inFlash = false; base = v } } else base = v
     }
     const r = require("node:child_process").spawnSync(ffmpeg, ["-v", "info", "-i", f, "-vn", "-af", "bandpass=f=1000:width_type=h:width=200,silencedetect=n=-35dB:d=0.3", "-f", "null", "-"], { encoding: "utf8", maxBuffer: 64 << 20 })
     tones = [...String(r.stderr).matchAll(/silence_end: ([\d.]+)/g)].map((x) => Number(x[1]))
