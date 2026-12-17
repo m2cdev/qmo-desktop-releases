@@ -12,7 +12,10 @@ bufs = {"loopback": [], "cable": []}
 def rec(dev, key):
     if not dev: return None
     def cb(d, f, t, s): bufs[key].append(d); return (None, pa.paContinue)
-    s = p.open(format=pa.paFloat32, channels=dev["maxInputChannels"], rate=int(dev["defaultSampleRate"]), input=True, input_device_index=dev["index"], frames_per_buffer=1024, stream_callback=cb)
+    try:
+        s = p.open(format=pa.paFloat32, channels=dev["maxInputChannels"], rate=int(dev["defaultSampleRate"]), input=True, input_device_index=dev["index"], frames_per_buffer=1024, stream_callback=cb)
+    except Exception as e:
+        print(key, "open failed:", e, dev["name"], dev["maxInputChannels"], dev["defaultSampleRate"]); return None
     s.start_stream(); return s
 streams = [rec(lb, "loopback"), rec(cab, "cable")]
 rate, ch = int(spk["defaultSampleRate"]), spk["maxOutputChannels"]
