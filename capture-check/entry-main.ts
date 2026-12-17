@@ -43,12 +43,15 @@ async function startTab(url: string): Promise<string> {
   const ld = await send("Extensions.loadUnpacked", { path: EXT }); log("chrome loadUnpacked " + JSON.stringify(ld.result || ld.error))
   // On install the extension opens its welcome tab, which takes focus; the popup then looks at that page (can't be
   // recorded). A rep clicks the button on the meeting tab, so the check closes the welcome tab first.
-  await sleep(1500)
-  for (const x of ((await send("Target.getTargets")).result?.targetInfos || [])) if (String(x.url).endsWith("/welcome.html")) { log("chrome welcome tab closed"); await send("Target.closeTarget", { targetId: x.targetId }) }
+  // On a slow runner (Apple silicon, 3 cores) the welcome tab opens seconds after install and takes the front: wait for
+  // it, and close it again right before the click, or the popup reads the welcome page (which it rightly can't record).
+  const closeWelcome = async () => { let n = 0; for (const x of ((await send("Target.getTargets")).result?.targetInfos || [])) if (String(x.url).endsWith("/welcome.html")) { log("chrome welcome tab closed"); await send("Target.closeTarget", { targetId: x.targetId }); n++ } return n }
+  for (let i = 0; i < 40 && !(await closeWelcome()); i++) await sleep(250)
   const t = await send("Target.createTarget", { url }); log("chrome tab " + JSON.stringify(t.result || t.error))
   await sleep(3000)
   const all = await send("Target.getTargets", { filter: [{ type: "tab" }] })
   const tab = (all.result?.targetInfos || []).find((x: any) => x.type === "tab" && String(x.url).includes("slide.html"))
+  await closeWelcome()
   const tr = await send("Extensions.triggerAction", { id: ld.result?.id, targetId: tab?.targetId }); log("chrome triggerAction " + JSON.stringify(tr.result || tr.error))
   // Since 0.1.132 the toolbar button opens a popup and the rep presses Record this tab there (tabCapture needs that
   // click), so the check presses it the same way.
@@ -68,7 +71,8 @@ async function startTab(url: string): Promise<string> {
       if (clicked.result?.result?.value === true) break
       await sleep(500)
     }
-    log("chrome popup Record this tab " + JSON.stringify(clicked?.result?.result?.value ?? clicked?.error))
+    const shown = await send("Runtime.evaluate", { expression: "[...document.querySelectorAll('main section')].filter(s=>!s.hidden).map(s=>s.id).join(',')", returnByValue: true }, sid)
+    log("chrome popup Record this tab " + JSON.stringify(clicked?.result?.result?.value ?? clicked?.error) + " (popup showed " + JSON.stringify(shown?.result?.result?.value ?? "") + ")")
   }
   return ld.result?.id || ""
 }
