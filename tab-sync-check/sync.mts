@@ -48,20 +48,25 @@ log(`bridge on ${bridge.port}`)
 
 await sleep(2500)
 const ld = await send("Extensions.loadUnpacked", { path: process.argv[2] }); const ext = ld.result?.id; log("ext " + ext)
-await sleep(1500)
-for (const x of await targets()) if (String(x.url).endsWith("/welcome.html")) await send("Target.closeTarget", { targetId: x.targetId })
+// The welcome tab opens on install, up to several seconds later on a slow runner, and takes the front: close it as soon
+// as it shows (else the popup checks read the welcome page, which Qmo rightly can't record).
+const closeWelcome = async () => { let n = 0; for (const x of await targets()) if (String(x.url).endsWith("/welcome.html")) { await send("Target.closeTarget", { targetId: x.targetId }); n++ } return n }
+for (let i = 0; i < 40 && !(await closeWelcome()); i++) await sleep(250)
 const mk = async (u: string) => { await send("Target.createTarget", { url: u }); await sleep(1500); const all = (await send("Target.getTargets")).result?.targetInfos || []; const page = all.filter((x: any) => x.type === "page" && String(x.url).startsWith(u)).pop(); const tabs = (await send("Target.getTargets", { filter: [{ type: "tab" }] })).result?.targetInfos || []; const tab = tabs.filter((x: any) => String(x.url).startsWith(u)).pop(); return { ...page, tabTargetId: tab?.targetId } }
 const recv = await mk("http://127.0.0.1:4821/recv"); recvS = await attach(recv.targetId)
 const swS = await attach((await targets()).find((x: any) => x.type === "service_worker" && String(x.url).includes(ext)).targetId)
 const recState = async () => await ev(swS, `chrome.storage.session.get(null).then(x=>JSON.stringify({rec:x.rec&&x.rec.state,err:x.rec&&x.rec.error,pending:!!x.pending,grants:(x.grants||[]).length}))`)
 const popupAction = async (tabTarget: string, click?: string, read?: string) => {
+  if (await closeWelcome()) { log("closed a late welcome tab"); await sleep(300) }
   const tr = await send("Extensions.triggerAction", { id: ext, targetId: tabTarget }); if (tr.error) log("trigger " + JSON.stringify(tr.error)); await sleep(900)
   let p: any = null
   for (let i = 0; i < 30 && !p; i++) { p = (await targets()).find((x: any) => String(x.url).endsWith("/popup.html")); if (!p) await sleep(100) }
   if (!p) return "no popup"
   const ps = await attach(p.targetId)
-  await sleep(500)
-  const shown = await ev(ps, `[...document.querySelectorAll('main section')].filter(s=>!s.hidden).map(s=>s.id).join(',')`)
+  // A slow runner (Apple silicon, 3 cores) can take seconds to render the popup: wait for it (or for it to close itself).
+  let shown: any = ""
+  for (let i = 0; i < 60 && !shown; i++) { await sleep(100); shown = await ev(ps, `[...document.querySelectorAll('main section')].filter(s=>!s.hidden).map(s=>s.id).join(',')`); if (shown === undefined) break }
+  await sleep(400)
   const said = read ? await ev(ps, read) : ""
   if (click) await ev(ps, `document.getElementById(${JSON.stringify(click)}).click()`)
   await sleep(click ? 900 : 300)
@@ -70,15 +75,24 @@ const popupAction = async (tabTarget: string, click?: string, read?: string) => 
   return read ? `${shown} | ${said}${after ? " | " + after : ""}` : after ? `${shown} | ${after}` : shown
 }
 const frames = async () => Number(await ev(recvS, `(async()=>{if(!window.pc)return 0;let n=0;(await window.pc.getStats()).forEach(r=>{if(r.type==='inbound-rtp'&&r.kind==='video')n=r.framesDecoded||0});return n-(window.nf0||0)})()`))
-const live = async (ms = 8000) => until(async () => (await frames()) > 20, ms)
+// GitHub's Apple silicon runner (3 cores, no GPU) decodes a 1960x1100 share at 8 to 22 fps, and right after the share
+// starts sometimes under 2 fps for a while: give it 30 s to show 20 frames. Its VP8 encoder can also hand over the
+// stand-in recording's data seconds after stop.
+const live = async (ms = 30000) => until(async () => (await frames()) > 20, ms)
 const recording = async (label: string) => {
-  const r = await ev(recvS, `(async()=>{const t=window.trk;if(!t)return 'no track';const rec=new MediaRecorder(new MediaStream([t]),{mimeType:'video/webm;codecs=vp8',videoBitsPerSecond:8e6});const ch=[];rec.ondataavailable=e=>ch.push(e.data);const fd=async()=>{let n=0;(await window.pc.getStats()).forEach(r=>{if(r.type==='inbound-rtp'&&r.kind==='video')n=r.framesDecoded||0});return n};const f0=await fd();rec.start(500);await new Promise(r=>setTimeout(r,3000));rec.stop();await new Promise(r=>rec.onstop=r);const b=new Blob(ch);return JSON.stringify({bytes:b.size,w:window.v.videoWidth,h:window.v.videoHeight,fps:Math.round(((await fd())-f0)/3)})})()`)
-  log(`${label} recording: ${r}`)
-  try { const j = JSON.parse(String(r)); return j.bytes > 50_000 && j.w > 0 && j.fps >= 15 ? r : "" } catch { return "" }
+  // Which recorder works on a GitHub runner varies: Intel's H.264 one handed over 0 bytes, Apple silicon's VP8 one
+  // starved at 1960x1100. Try VP8, then H.264 (the app's), 5 s each.
+  let r: unknown = ""
+  for (const mt of ["video/webm;codecs=vp8", "video/mp4;codecs=avc1.640033"]) {
+    r = await ev(recvS, `(async()=>{const t=window.trk;if(!t)return 'no track';const mt=${JSON.stringify(mt)};if(!MediaRecorder.isTypeSupported(mt))return JSON.stringify({bytes:0,unsupported:mt});const rec=new MediaRecorder(new MediaStream([t]),{mimeType:mt,videoBitsPerSecond:2e6});const ch=[];rec.ondataavailable=e=>ch.push(e.data);const fd=async()=>{let n=0;(await window.pc.getStats()).forEach(r=>{if(r.type==='inbound-rtp'&&r.kind==='video')n=r.framesDecoded||0});return n};const stopped=new Promise(r=>rec.onstop=r);const f0=await fd();rec.start(1000);await new Promise(r=>setTimeout(r,5000));if(rec.state!=='inactive')rec.stop();await Promise.race([stopped,new Promise(r=>setTimeout(r,12000))]);const b=new Blob(ch);return JSON.stringify({mime:mt,bytes:b.size,w:window.v.videoWidth,h:window.v.videoHeight,fps:Math.round(((await fd())-f0)/5)})})()`)
+    log(`${label} recording: ${r}`)
+    try { const j = JSON.parse(String(r)); if (j.bytes > 5_000 && j.w > 0 && j.fps >= 5) return r } catch { /* next */ }
+  }
+  return ""
 }
 
 // 1. The extension finds Qmo Desktop by itself.
-check("1 extension links to desktop on install", await until(() => bridge.controlState().linked, 5000), JSON.stringify(bridge.controlState()))
+check("1 extension links to desktop on install", await until(() => bridge.controlState().linked, 10000), JSON.stringify(bridge.controlState()))
 
 // 2. Record in desktop, never-clicked meeting tab: Chrome needs the one click; the extension says so and waits.
 const tabA = await mk("http://127.0.0.1:4821/meet-a"); 
@@ -96,7 +110,7 @@ bridge.send({ type: "stop" })
 check("4 desktop End stops the extension's capture", await until(async () => String(await recState()).includes('"rec":null') || !String(await recState()).includes('"rec":"'), 4000), String(await recState()))
 // 5. Record in desktop again: same tab, no click at all.
 got.length = 0
-await ev(recvS, "window.nf0=0")
+await ev(recvS, "window.nf0=0;if(window.pc){window.pc.close();window.pc=null}")
 bridge.control({ type: "record" })
 check("5 desktop Record with no click (tab clicked once before)", (await until(() => got.some((m) => m.type === "hello" && m.from === "desktop"), 4000)) && (await live()) && !got.some((m) => m.type === "need_click"), String(await recState()))
 check("5b produced recording (desktop start, zero clicks)", Boolean(await recording("5b")))
@@ -111,7 +125,7 @@ const s7 = await popupAction(tabA.tabTargetId, "stop")
 check("7 Stop in Chrome tells the desktop (bye)", await until(() => got.some((m) => m.type === "bye" || m.type === "gone"), 4000), `popup showed ${s7}; ${JSON.stringify(got.map((m) => m.type))}`)
 // 8. Record this tab in Chrome: the desktop hears it came from Chrome (it opens and starts the meeting).
 got.length = 0
-await ev(recvS, "window.nf0=0")
+await ev(recvS, "window.nf0=0;if(window.pc){window.pc.close();window.pc=null}")
 const s8 = await popupAction(tabA.tabTargetId, "record")
 check("8 Record this tab in Chrome reaches the desktop as a Chrome start", (await until(() => got.some((m) => m.type === "hello" && m.from === "chrome"), 4000)) && (await live()), `popup showed ${s8}`)
 bridge.send({ type: "stop" }); await sleep(800)
@@ -132,12 +146,14 @@ check("9b after Cancel in the desktop, opening Qmo on a tab starts nothing", !go
 const tabC = await mk("http://127.0.0.1:4821/dialer-c")
 await send("Target.activateTarget", { targetId: tabC.targetId }); await sleep(500)
 got.length = 0
-await ev(recvS, "window.nf0=0")
+await ev(recvS, "window.nf0=0;if(window.pc){window.pc.close();window.pc=null}")
 const s12 = await popupAction(tabC.tabTargetId, "coach")
 const coachHello = () => got.find((m) => m.type === "hello")
 const slowLive = async () => until(async () => (await frames()) > 3, 8000)
 check("12 Coach this tab in Chrome reaches the desktop as a coach share from Chrome", (await until(() => coachHello()?.purpose === "coach" && coachHello()?.from === "chrome", 4000)) && (await slowLive()), `popup ${s12}; hello ${JSON.stringify(coachHello() ? { purpose: coachHello()!.purpose, from: coachHello()!.from } : null)}`)
-const badgeC = await ev(swS, `chrome.tabs.query({}).then(async ts=>{const t=ts.find(x=>String(x.url).includes('/dialer-c'));return t?await chrome.action.getBadgeText({tabId:t.id}):'no tab'})`)
+// The badge reads "…" while the share connects, then LIVE: wait for it (a slow runner takes a few seconds).
+let badgeC = ""
+await until(async () => (badgeC = String(await ev(swS, `chrome.tabs.query({}).then(async ts=>{const t=ts.find(x=>String(x.url).includes('/dialer-c'));return t?await chrome.action.getBadgeText({tabId:t.id}):'no tab'})`))) === "LIVE", 6000)
 const s12b = await popupAction(tabC.tabTargetId, undefined, `document.getElementById('liveWhat').textContent+' / '+document.getElementById('stopText').textContent`)
 check("12b Chrome shows it is coaching (LIVE badge, Coaching, Stop coaching)", badgeC === "LIVE" && /Coaching \/ Stop coaching/.test(s12b), `badge ${badgeC}; popup ${s12b}`)
 // 12c. While coaching, Record this tab on a meeting tab is refused: one share at a time, never switched to a recording.
@@ -151,7 +167,7 @@ check("12d desktop Stop session stops coaching in Chrome", await until(async () 
 // 13. Start cold-call session on "A Chrome tab" in the desktop: the dialer tab (clicked once) is shared for coaching, no click.
 await send("Target.activateTarget", { targetId: tabC.targetId }); await sleep(500)
 got.length = 0
-await ev(recvS, "window.nf0=0")
+await ev(recvS, "window.nf0=0;if(window.pc){window.pc.close();window.pc=null}")
 bridge.control({ type: "record", purpose: "coach" })
 check("13 desktop Start on a Chrome tab coaches the dialer tab with no click", (await until(() => coachHello()?.purpose === "coach" && coachHello()?.from === "desktop", 4000)) && (await slowLive()) && !got.some((m) => m.type === "need_click"), `hello ${JSON.stringify(coachHello() ?? null)?.slice(0, 120)}`)
 // 13b. Stop coaching in Chrome ends the desktop's session. (A popup opened in the first seconds of a share closes when

@@ -22,6 +22,7 @@ app.whenReady().then(async () => {
     else if (c === "move") { const [x, y] = w.getPosition(); w.setPosition(x + 220, y + 90) }
     else if (c === "minimize") w.minimize()
     else if (c === "restore") { w.restore(); w.focus() }
+    else if (c === "audio") { void w.webContents.executeJavaScript("(async()=>({state:ctx.state,sinkId:ctx.sinkId,sampleRate:ctx.sampleRate,baseLatency:ctx.baseLatency,outputLatency:ctx.outputLatency,time:ctx.currentTime,outs:(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='audiooutput').map(d=>d.deviceId.slice(0,12)+' '+d.label)}))()").then((a) => r.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(a)), (e) => r.end(JSON.stringify({ error: String(e) }))); return }
     else if (c === "close") { r.end("{}"); w.destroy(); setTimeout(() => app.exit(0), 100); return }
     r.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ cmd: c, position: w.getPosition(), minimized: w.isMinimized() }))
   }).listen(4811, "127.0.0.1")

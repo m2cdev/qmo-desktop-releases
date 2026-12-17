@@ -59,9 +59,12 @@ jobs:
         run: bash check/capture-check/build.sh
       # GitHub's Windows runners have no sound card, so a loopback recording gets Chromium's fake beep instead of
       # the meeting's sound. Scream is a virtual sound card: the meeting plays into it and loopback records it.
+      # (VB-Cable was tried first: it shows up as the speaker but its loopback is all zeros, see win/scream.ps1.)
       - name: Virtual sound card (Windows)
         if: runner.os == 'Windows'
-        uses: LABSN/sound-ci-helpers@v1
+        shell: powershell
+        working-directory: check/capture-check/win
+        run: ./scream.ps1
       - name: ffmpeg for probing
         shell: bash
         working-directory: check/capture-check
