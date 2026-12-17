@@ -48,13 +48,16 @@ log(`bridge on ${bridge.port}`)
 
 await sleep(2500)
 const ld = await send("Extensions.loadUnpacked", { path: process.argv[2] }); const ext = ld.result?.id; log("ext " + ext)
-await sleep(1500)
-for (const x of await targets()) if (String(x.url).endsWith("/welcome.html")) await send("Target.closeTarget", { targetId: x.targetId })
+// The welcome tab opens on install, up to several seconds later on a slow runner, and takes the front: close it as soon
+// as it shows (else the popup checks read the welcome page, which Qmo rightly can't record).
+const closeWelcome = async () => { let n = 0; for (const x of await targets()) if (String(x.url).endsWith("/welcome.html")) { await send("Target.closeTarget", { targetId: x.targetId }); n++ } return n }
+for (let i = 0; i < 40 && !(await closeWelcome()); i++) await sleep(250)
 const mk = async (u: string) => { await send("Target.createTarget", { url: u }); await sleep(1500); const all = (await send("Target.getTargets")).result?.targetInfos || []; const page = all.filter((x: any) => x.type === "page" && String(x.url).startsWith(u)).pop(); const tabs = (await send("Target.getTargets", { filter: [{ type: "tab" }] })).result?.targetInfos || []; const tab = tabs.filter((x: any) => String(x.url).startsWith(u)).pop(); return { ...page, tabTargetId: tab?.targetId } }
 const recv = await mk("http://127.0.0.1:4821/recv"); recvS = await attach(recv.targetId)
 const swS = await attach((await targets()).find((x: any) => x.type === "service_worker" && String(x.url).includes(ext)).targetId)
 const recState = async () => await ev(swS, `chrome.storage.session.get(null).then(x=>JSON.stringify({rec:x.rec&&x.rec.state,err:x.rec&&x.rec.error,pending:!!x.pending,grants:(x.grants||[]).length}))`)
 const popupAction = async (tabTarget: string, click?: string, read?: string) => {
+  if (await closeWelcome()) { log("closed a late welcome tab"); await sleep(300) }
   const tr = await send("Extensions.triggerAction", { id: ext, targetId: tabTarget }); if (tr.error) log("trigger " + JSON.stringify(tr.error)); await sleep(900)
   let p: any = null
   for (let i = 0; i < 30 && !p; i++) { p = (await targets()).find((x: any) => String(x.url).endsWith("/popup.html")); if (!p) await sleep(100) }
