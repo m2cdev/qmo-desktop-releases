@@ -15,9 +15,6 @@ on:
         description: "qmo-desktop ref"
         required: false
         default: main
-  push:
-    branches: [main]
-    paths: ["tab-sync-check/**", ".github/workflows/tab-sync-check.yml"]
 
 permissions:
   contents: read
