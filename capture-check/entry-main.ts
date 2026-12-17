@@ -130,6 +130,9 @@ app.whenReady().then(async () => {
   const bridge = await startTabBridge((m) => { log("ext->app " + m.type); win.webContents.send("tab:signal", m) })
   log("bridge port " + bridge.port)
   ipcMain.on("tab:send", (_e, m) => { log("app->ext " + m.type); bridge.send(m) })
+  // The app's tab receiver (since 0.1.133) asks for the link state and can send control messages.
+  ipcMain.handle("tab:bridge", () => ({ port: bridge.port, ...((bridge as any).controlState?.() ?? { linked: false, grants: 0 }) }))
+  ipcMain.on("tab:control", (_e, m) => { log("app->ext control " + m.type); (bridge as any).control?.(m) })
   ipcMain.on("log", (_e, s) => log("R: " + s))
   ipcMain.handle("startTab", () => startTab("http://127.0.0.1:4810/slide.html"))
   ipcMain.handle("save", async (_e, name: string, b: ArrayBuffer) => {
