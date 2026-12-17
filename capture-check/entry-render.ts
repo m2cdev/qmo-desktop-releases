@@ -1,5 +1,6 @@
 // Capture check renderer: the app's own quality code (capture-quality.ts) and tab receiver (tab-receiver.ts).
-import { AUDIO_TYPES, fitSize, QUALITY, sizeForQuality, videoTypes, type RecordQuality } from "../../app/src/renderer/src/lib/capture-quality"
+// Since 0.1.133 (Youssef 2026-12-17) there is no quality choice: the native size up to H.264's limit, 60 fps when it fits.
+import { AUDIO_TYPES, h264Level, maxFps, nativeSize, RECORD_SPEC, sizeForRecording, videoBitrate, videoTypes } from "../../app/src/renderer/src/lib/capture-quality"
 import { tabReceiver } from "../../app/src/renderer/src/lib/tab-receiver"
 import { defaultCapture, orderSources } from "../../app/src/renderer/src/lib/source-pick"
 
@@ -8,24 +9,32 @@ const log = (s: string) => w.qmo.log(s)
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const result: Record<string, unknown> = { platform: navigator.userAgent }
 
-async function record(name: string, stream: MediaStream, q: RecordQuality, secs: number): Promise<Record<string, unknown>> {
-  const types = stream.getVideoTracks().length ? videoTypes(q) : AUDIO_TYPES
+type Pic = { width: number; height: number; fps: number }
+/** As session.ts startRecording: the type for the picture's H.264 level, its bitrate, and 30 fps when only 5.1 is there. */
+async function record(name: string, stream: MediaStream, pic: Pic, secs: number): Promise<Record<string, unknown>> {
+  const video = stream.getVideoTracks()[0]
+  const types = video ? videoTypes(h264Level(pic.width, pic.height, pic.fps)) : AUDIO_TYPES
   const mime = types.find((t) => MediaRecorder.isTypeSupported(t))!
-  const spec = QUALITY[q]
-  const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: spec.videoBps, audioBitsPerSecond: spec.audioBps, videoKeyFrameIntervalDuration: 4000 } as MediaRecorderOptions)
+  if (video && /avc1\.(64|4d)0033/.test(mime) && h264Level(pic.width, pic.height, pic.fps) === "34") {
+    pic = { ...pic, fps: 30 }
+    await video.applyConstraints({ ...video.getConstraints(), frameRate: { max: 30 } }).catch(() => undefined)
+  }
+  const videoBps = videoBitrate(pic.width, pic.height, pic.fps)
+  const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: videoBps, audioBitsPerSecond: RECORD_SPEC.audioBps, videoKeyFrameIntervalDuration: 4000 } as MediaRecorderOptions)
   const chunks: Blob[] = []
   rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data) }
   rec.start(1000)
   await sleep(secs * 1000)
-  const settings = stream.getVideoTracks()[0]?.getSettings()
+  const settings = video?.getSettings()
   rec.stop(); await new Promise((r) => (rec.onstop = r))
   const blob = new Blob(chunks, { type: mime })
   const file = `${name}.${mime.includes("webm") ? "webm" : "mp4"}`
   const faststart = await w.qmo.save(file, await blob.arrayBuffer())
-  const out = { file, mime, requestedVideoBps: spec.videoBps, bytes: blob.size, kbpsTotal: Math.round((blob.size * 8) / secs / 1000), trackSettings: settings, faststart }
+  const out = { file, mime, pic, requestedVideoBps: videoBps, bytes: blob.size, kbpsTotal: Math.round((blob.size * 8) / secs / 1000), trackSettings: settings, faststart }
   log(name + " " + JSON.stringify(out))
   return out
 }
+const ownCapture = () => navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: RECORD_SPEC.fps, max: RECORD_SPEC.fps } }, audio: true })
 
 /** A slide like a shared Google Slides deck, drawn at size, with a ticker so frames keep coming. */
 function slideCanvas(width: number, height: number, fps: number): { stream: MediaStream; stop: () => void } {
@@ -49,15 +58,16 @@ function slideCanvas(width: number, height: number, fps: number): { stream: Medi
 }
 
 async function main() {
-  result.mimes = Object.fromEntries((["standard", "high"] as const).map((q) => [q, videoTypes(q).map((t) => [t, MediaRecorder.isTypeSupported(t)])]))
+  result.mimes = Object.fromEntries((["34", "33"] as const).map((l) => [l, videoTypes(l).map((t) => [t, MediaRecorder.isTypeSupported(t)])]))
   result.audioMimes = AUDIO_TYPES.map((t) => [t, MediaRecorder.isTypeSupported(t)])
   log("mimes " + JSON.stringify(result.mimes))
 
-  // 1. The encoder at the size a 3024x1964 Retina screen is scaled to.
-  for (const q of ["standard", "high"] as const) {
-    const fit = fitSize(3024, 1964, QUALITY[q].maxWidth, QUALITY[q].maxHeight)
-    const cv = slideCanvas(fit.width, fit.height, QUALITY[q].fps)
-    try { result[`slide-${q}`] = { fit, ...(await record(`slide-${q}`, cv.stream, q, 20)) } } catch (e) { result[`slide-${q}`] = { error: String(e) } }
+  // 1. The encoder at a 3024x1964 Retina screen's own size and the frame rate the app picks for it (60).
+  {
+    const n = nativeSize(3024, 1964)
+    const pic = { ...n, fps: maxFps(n.width, n.height) }
+    const cv = slideCanvas(pic.width, pic.height, pic.fps)
+    try { result["slide-native"] = { fit: n, ...(await record("slide-native", cv.stream, pic, 20)) } } catch (e) { result["slide-native"] = { error: String(e) } }
     cv.stop()
   }
 
@@ -70,11 +80,11 @@ async function main() {
     const picked = list.find((x) => x.id === d.sourceId)
     log("meeting default " + JSON.stringify(d) + " " + (picked?.name ?? ""))
     await w.qmo.choose(d.sourceId)
-    const display = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: QUALITY.standard.fps }, audio: true })
+    const display = await ownCapture()
     const v = display.getVideoTracks()[0]
-    if (v) await sizeForQuality(v, "standard")
+    const mpic = await sizeForRecording(v)
     // Baseline: the same window's own picture and sound, nothing mixed (what this machine's capture alone gives).
-    result.meetingRaw = await record("meeting-raw", new MediaStream(display.getTracks()), "standard", 10)
+    result.meetingRaw = await record("meeting-raw", new MediaStream(display.getTracks()), mpic, 10)
     // The app's recording mixer (session.ts startRecording + public/qmo-mix-worklet.js); this runner has no mic.
     const mix = new AudioContext(); const out = mix.createMediaStreamDestination()
     await mix.audioWorklet.addModule("qmo-mix-worklet.js")
@@ -96,11 +106,11 @@ async function main() {
       const after = await countFrames(v.clone(), 2000)
       return { runningFramesIn2s: running, freshFramesIn3sAfterWarmup: fresh, runningFramesIn2sAfterFresh: after }
     }).catch((e) => ({ error: String(e) }))
-    result.meeting = { defaultMode: d.mode, pickedName: picked?.name ?? null, videoTracks: display.getVideoTracks().length, loopbackAudioTracks: display.getAudioTracks().length, ...(await record("meeting-window", stream, "standard", 30)) }
+    result.meeting = { defaultMode: d.mode, pickedName: picked?.name ?? null, videoTracks: display.getVideoTracks().length, loopbackAudioTracks: display.getAudioTracks().length, pic: mpic, ...(await record("meeting-window", stream, mpic, 30)) }
     result.meetingDance = { ...(await w.qmo.danceResult()), stallProbe: await probe }
     // Move only, same capture: the window moved at 3 s with nothing ever on top of it.
     await w.qmo.meetingMoveOnly()
-    result.meetingMove = await record("meeting-move", new MediaStream(display.getVideoTracks()), "standard", 10)
+    result.meetingMove = await record("meeting-move", new MediaStream(display.getVideoTracks()), mpic, 10)
     display.getTracks().forEach((t) => t.stop()); await mix.close()
     // A picked window that closed is refused, never swapped for the whole screen.
     const gone = list.find((x) => x.id === d.sourceId)!.id
@@ -114,13 +124,13 @@ async function main() {
   //     that the mic hears again 140 ms later (the double audio), the rep talking alone and over it, two loud sides.
   try { result.mixer = await mixerCheck() } catch (e) { result.mixer = { error: String(e) }; log("mixer error " + e) }
 
-  // 2. The real screen, scaled by the app's own sizeForQuality.
+  // 2. The real screen at its own size, sized by the app's own sizeForRecording.
   try {
-    const display = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: QUALITY.standard.fps }, audio: true })
+    const display = await ownCapture()
     const v = display.getVideoTracks()[0]
     const native = v.getSettings()
-    await sizeForQuality(v, "standard")
-    result.screen = { native: { width: native.width, height: native.height }, audioTracks: display.getAudioTracks().length, ...(await record("screen-standard", display, "standard", 10)) }
+    const pic = await sizeForRecording(v)
+    result.screen = { native: { width: native.width, height: native.height }, expected: nativeSize(native.width ?? 0, native.height ?? 0), audioTracks: display.getAudioTracks().length, ...(await record("screen-native", display, pic, 10)) }
     display.getTracks().forEach((t) => t.stop())
   } catch (e) { result.screen = { error: String(e) }; log("screen error " + e) }
 
@@ -135,7 +145,10 @@ async function main() {
     const track = await live
     await sleep(2000)
     const st = tabReceiver.get()
-    result.tab = { title: st.title, url: st.url, ...(await record("tab-standard", new MediaStream([track]), "standard", 15)) }
+    // As session.ts: a tab's size is what arrives (the extension sizes and paces it in offscreen.js).
+    const ts = track.getSettings()
+    const tw = ts.width ?? 0, th = ts.height ?? 0
+    result.tab = { title: st.title, url: st.url, ...(await record("tab-native", new MediaStream([track]), { width: tw, height: th, fps: maxFps(tw, th) }, 15)) }
     tabReceiver.stop()
   } catch (e) { result.tab = { error: String(e) }; log("tab error " + e) }
 

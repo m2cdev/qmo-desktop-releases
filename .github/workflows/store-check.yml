@@ -1,0 +1,59 @@
+# Store check (Youssef 2026-12-17): Qmo's Chrome extension: "Get Qmo for Chrome" on a real Mac and a real Windows
+# machine, with the app's own recorder-store.ts from qmo-desktop at <ref>: live vs in-review store pages, recorder.json
+# as it is now, and the store page opening in Google Chrome itself. See store-check/check.mts.
+#
+#   gh workflow run store-check.yml --repo m2cdev/qmo-desktop-releases -f ref=<qmo-desktop ref>
+
+name: store-check
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "qmo-desktop ref to check"
+        required: false
+        default: main
+      mac:
+        description: "Mac runner"
+        required: false
+        default: macos-15
+
+permissions:
+  contents: read
+
+jobs:
+  store:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ["${{ inputs.mac || 'macos-15' }}", windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      STOREOUT: ${{ github.workspace }}/storeout
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: check
+      - uses: actions/checkout@v4
+        with:
+          repository: m2cdev/qmo-desktop
+          ref: ${{ inputs.ref || 'main' }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          path: app
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci --ignore-scripts
+        working-directory: app
+      - name: Store check
+        shell: bash
+        working-directory: app
+        run: npx tsx "$GITHUB_WORKSPACE/check/store-check/check.mts"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: store-check-${{ matrix.os }}
+          path: storeout
