@@ -43,7 +43,9 @@ const onMsg = async (m: Record<string, unknown>) => {
   if (m.type === "ice") await ev(recvS, `window.pc&&window.pc.addIceCandidate(${JSON.stringify(m.candidate)}).then(()=>1,()=>0)`)
 }
 const pumpIce = setInterval(async () => { if (!recvS) return; const c = await ev(recvS, `(()=>{const x=window.ice||[];window.ice=[];return x})()`); for (const cand of (c as any[]) || []) bridge.send({ type: "ice", candidate: cand }) }, 150)
-bridge = await startTabBridge((m) => void onMsg(m), [47811, 47812, 47813], () => ({ version: "0.1.134", signedIn: true }))
+// 0.1.135: the bridge tells the app once Qmo for Chrome has reached it, so the app hides "Get Qmo for Chrome" (older refs ignore the extra argument).
+let seen = 0
+bridge = await startTabBridge((m) => void onMsg(m), [47811, 47812, 47813], () => ({ version: "0.1.134", signedIn: true }), 20_000, () => { seen++ })
 log(`bridge on ${bridge.port}`)
 
 await sleep(2500)
@@ -55,6 +57,7 @@ for (let i = 0; i < 40 && !(await closeWelcome()); i++) await sleep(250)
 const mk = async (u: string) => { await send("Target.createTarget", { url: u }); await sleep(1500); const all = (await send("Target.getTargets")).result?.targetInfos || []; const page = all.filter((x: any) => x.type === "page" && String(x.url).startsWith(u)).pop(); const tabs = (await send("Target.getTargets", { filter: [{ type: "tab" }] })).result?.targetInfos || []; const tab = tabs.filter((x: any) => String(x.url).startsWith(u)).pop(); return { ...page, tabTargetId: tab?.targetId } }
 const recv = await mk("http://127.0.0.1:4821/recv"); recvS = await attach(recv.targetId)
 const swS = await attach((await targets()).find((x: any) => x.type === "service_worker" && String(x.url).includes(ext)).targetId)
+check("0 desktop sees Qmo for Chrome is installed (hides Get Qmo for Chrome)", await until(() => seen > 0, 35_000), `seen ${seen}`)
 const recState = async () => await ev(swS, `chrome.storage.session.get(null).then(x=>JSON.stringify({rec:x.rec&&x.rec.state,err:x.rec&&x.rec.error,pending:!!x.pending,grants:(x.grants||[]).length}))`)
 const popupAction = async (tabTarget: string, click?: string, read?: string) => {
   if (await closeWelcome()) { log("closed a late welcome tab"); await sleep(300) }
