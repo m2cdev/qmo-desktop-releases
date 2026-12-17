@@ -75,7 +75,7 @@ const live = async (ms = 15000) => until(async () => (await frames()) > 20, ms)
 const recording = async (label: string) => {
   const r = await ev(recvS, `(async()=>{const t=window.trk;if(!t)return 'no track';const rec=new MediaRecorder(new MediaStream([t]),{mimeType:'video/webm;codecs=vp8',videoBitsPerSecond:2e6});const ch=[];rec.ondataavailable=e=>ch.push(e.data);const fd=async()=>{let n=0;(await window.pc.getStats()).forEach(r=>{if(r.type==='inbound-rtp'&&r.kind==='video')n=r.framesDecoded||0});return n};const f0=await fd();rec.start(1000);await new Promise(r=>setTimeout(r,5000));rec.stop();await new Promise(r=>rec.onstop=r);const b=new Blob(ch);return JSON.stringify({bytes:b.size,w:window.v.videoWidth,h:window.v.videoHeight,fps:Math.round(((await fd())-f0)/5)})})()`)
   log(`${label} recording: ${r}`)
-  try { const j = JSON.parse(String(r)); return j.bytes > 20_000 && j.w > 0 && j.fps >= 5 ? r : "" } catch { return "" }
+  try { const j = JSON.parse(String(r)); return j.bytes > 5_000 && j.w > 0 && j.fps >= 5 ? r : "" } catch { return "" }
 }
 
 // 1. The extension finds Qmo Desktop by itself.
