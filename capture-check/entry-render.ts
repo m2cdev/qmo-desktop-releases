@@ -114,7 +114,7 @@ async function main() {
     // Sync probe (2026-12-17): the mixed recording's tone minus flash varied run to run on the Apple silicon runner
     // (-8 to 160 ms) while the raw capture stayed at 112 to 119 ms. Short mixed recordings of the same window: a mixer
     // made just before the recorder starts (as session.ts does, resume not awaited) vs one warmed up first, MP4 vs WebM.
-    const probe: Record<string, unknown>[] = []
+    const sprobe: Record<string, unknown>[] = []
     const mixed = async (name: string, warmMs: number, only?: string) => {
       const c = new AudioContext(); const o = c.createMediaStreamDestination()
       if (c.state !== "running") void c.resume().catch(() => undefined)
@@ -126,7 +126,7 @@ async function main() {
       const at = { state: c.state, currentTime: c.currentTime, baseLatency: c.baseLatency, outputLatency: (c as any).outputLatency }
       const r = await record(name, new MediaStream([display.getVideoTracks()[0].clone(), ...o.stream.getAudioTracks()]), mpic, 10, only)
       await c.close()
-      probe.push({ name, warmMs, at, ...r })
+      sprobe.push({ name, warmMs, at, ...r })
     }
     if (display.getAudioTracks().length) {
       try {
@@ -138,9 +138,9 @@ async function main() {
         await mixed("probe-cold-mp4-2", 0, mp4)
         await mixed("probe-warm-mp4-2", 1500, mp4)
         result.raw2 = await record("probe-raw-2", new MediaStream([display.getVideoTracks()[0].clone(), ...display.getAudioTracks().map((t) => t.clone())]), mpic, 10)
-      } catch (e) { probe.push({ error: String(e) }) }
+      } catch (e) { sprobe.push({ error: String(e) }) }
     }
-    result.syncProbe = probe
+    result.syncProbe = sprobe
     display.getTracks().forEach((t) => t.stop()); await mix.close()
     // A picked window that closed is refused, never swapped for the whole screen.
     const gone = list.find((x) => x.id === d.sourceId)!.id
