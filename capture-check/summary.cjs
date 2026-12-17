@@ -117,4 +117,8 @@ if (!mx.error && mx.loudPeak !== undefined) {
 } else ok("mixer", false, mx.error || "missing")
 ok("H.264 High profile supported (level 5.2 or 5.1)", Boolean(result.mimes?.["34"]?.[0]?.[1] || result.mimes?.["34"]?.[1]?.[1]), JSON.stringify(result.mimes?.["34"]?.slice(0, 3)))
 result.checks = checks
+for (const p of [...(result.syncProbe || []), ...(result.raw2 ? [{ name: "probe-raw-2", ...result.raw2 }] : [])]) {
+  if (!p.file) continue
+  try { p.sync = syncOf(path.join(out, p.file)).sync; console.log(`probe ${p.name}: median ${p.sync.medianMs} ms ${JSON.stringify(p.sync.offsetsMs)} at ${JSON.stringify(p.at || {})}`) } catch (e) { console.log(`probe ${p.name}: ${e}`) }
+}
 fs.writeFileSync(path.join(out, `summary-${os}.json`), JSON.stringify(result, null, 2))

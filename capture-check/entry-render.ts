@@ -11,9 +11,9 @@ const result: Record<string, unknown> = { platform: navigator.userAgent }
 
 type Pic = { width: number; height: number; fps: number }
 /** As session.ts startRecording: the type for the picture's H.264 level, its bitrate, and 30 fps when only 5.1 is there. */
-async function record(name: string, stream: MediaStream, pic: Pic, secs: number): Promise<Record<string, unknown>> {
+async function record(name: string, stream: MediaStream, pic: Pic, secs: number, only?: string): Promise<Record<string, unknown>> {
   const video = stream.getVideoTracks()[0]
-  const types = video ? videoTypes(h264Level(pic.width, pic.height, pic.fps)) : AUDIO_TYPES
+  const types = only ? [only] : video ? videoTypes(h264Level(pic.width, pic.height, pic.fps)) : AUDIO_TYPES
   const mime = types.find((t) => MediaRecorder.isTypeSupported(t))!
   if (video && /avc1\.(64|4d)0033/.test(mime) && h264Level(pic.width, pic.height, pic.fps) === "34") {
     pic = { ...pic, fps: 30 }
@@ -111,6 +111,36 @@ async function main() {
     // Move only, same capture: the window moved at 3 s with nothing ever on top of it.
     await w.qmo.meetingMoveOnly()
     result.meetingMove = await record("meeting-move", new MediaStream(display.getVideoTracks()), mpic, 10)
+    // Sync probe (2026-12-17): the mixed recording's tone minus flash varied run to run on the Apple silicon runner
+    // (-8 to 160 ms) while the raw capture stayed at 112 to 119 ms. Short mixed recordings of the same window: a mixer
+    // made just before the recorder starts (as session.ts does, resume not awaited) vs one warmed up first, MP4 vs WebM.
+    const probe: Record<string, unknown>[] = []
+    const mixed = async (name: string, warmMs: number, only?: string) => {
+      const c = new AudioContext(); const o = c.createMediaStreamDestination()
+      if (c.state !== "running") void c.resume().catch(() => undefined)
+      await c.audioWorklet.addModule("qmo-mix-worklet.js")
+      const n = new AudioWorkletNode(c, "qmo-mix", { numberOfInputs: 2, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 1, channelCountMode: "explicit" })
+      c.createMediaStreamSource(new MediaStream(display.getAudioTracks().map((t) => t.clone()))).connect(n, 0, 0)
+      n.connect(o)
+      if (warmMs) await sleep(warmMs)
+      const at = { state: c.state, currentTime: c.currentTime, baseLatency: c.baseLatency, outputLatency: (c as any).outputLatency }
+      const r = await record(name, new MediaStream([display.getVideoTracks()[0].clone(), ...o.stream.getAudioTracks()]), mpic, 10, only)
+      await c.close()
+      probe.push({ name, warmMs, at, ...r })
+    }
+    if (display.getAudioTracks().length) {
+      try {
+        const mp4 = videoTypes(h264Level(mpic.width, mpic.height, mpic.fps)).find((t) => MediaRecorder.isTypeSupported(t))
+        await mixed("probe-cold-mp4-1", 0, mp4)
+        await mixed("probe-warm-mp4-1", 1500, mp4)
+        await mixed("probe-cold-webm-1", 0, "video/webm;codecs=vp9,opus")
+        await mixed("probe-warm-webm-1", 1500, "video/webm;codecs=vp9,opus")
+        await mixed("probe-cold-mp4-2", 0, mp4)
+        await mixed("probe-warm-mp4-2", 1500, mp4)
+        result.raw2 = await record("probe-raw-2", new MediaStream([display.getVideoTracks()[0].clone(), ...display.getAudioTracks().map((t) => t.clone())]), mpic, 10)
+      } catch (e) { probe.push({ error: String(e) }) }
+    }
+    result.syncProbe = probe
     display.getTracks().forEach((t) => t.stop()); await mix.close()
     // A picked window that closed is refused, never swapped for the whole screen.
     const gone = list.find((x) => x.id === d.sourceId)!.id
