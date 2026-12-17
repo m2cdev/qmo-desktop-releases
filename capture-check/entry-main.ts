@@ -96,6 +96,7 @@ app.whenReady().then(async () => {
     meet.stdout!.on("data", (d) => { buf += d; let i; while ((i = buf.indexOf("\n")) >= 0) { const line = buf.slice(0, i); buf = buf.slice(i + 1); try { const m = JSON.parse(line); waiters.shift()?.(m) } catch { /* not ours */ } } })
     await new Promise<any>((r) => { waiters.push(r); setTimeout(() => r({ ready: false }), 20000) }).then((m) => log("meeting app " + JSON.stringify(m)))
     await new Promise((r) => setTimeout(r, 2500))
+    log("meeting audio " + JSON.stringify(await meetCmd("audio")))
   })
   ipcMain.handle("closeMeeting", async () => { void meetCmd("close"); await new Promise((r) => { meet?.once("exit", r); setTimeout(r, 5000) }); meet = null; waiters = [] })
   // During the meeting recording (Youssef 2026-12-16 "if I move my screen it records the other screen"): an unrelated

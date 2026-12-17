@@ -62,6 +62,19 @@ jobs:
       - name: Virtual sound card (Windows)
         if: runner.os == 'Windows'
         uses: LABSN/sound-ci-helpers@v1
+      - name: Sound devices (Windows diagnostic)
+        if: runner.os == 'Windows'
+        shell: powershell
+        continue-on-error: true
+        run: |
+          Get-Service AudioSrv,AudioEndpointBuilder | Format-Table -AutoSize Name,Status | Out-String | Write-Host
+          Get-PnpDevice -Class AudioEndpoint -ErrorAction SilentlyContinue | Format-Table -AutoSize Status,FriendlyName,InstanceId | Out-String -Width 300 | Write-Host
+          Install-PackageProvider -Name NuGet -Force -Scope CurrentUser | Out-Null
+          Install-Module -Name AudioDeviceCmdlets -Force -Scope CurrentUser -AllowClobber
+          Import-Module AudioDeviceCmdlets
+          Get-AudioDevice -List | Format-Table -AutoSize Index,Default,DefaultCommunication,Type,Name | Out-String -Width 300 | Write-Host
+          Write-Host "playback default:"; Get-AudioDevice -Playback | Format-List | Out-String | Write-Host
+          Write-Host "playback mute/volume:"; Get-AudioDevice -PlaybackMute; Get-AudioDevice -PlaybackVolume
       - name: ffmpeg for probing
         shell: bash
         working-directory: check/capture-check
@@ -70,6 +83,21 @@ jobs:
         shell: bash
         working-directory: app
         run: npx electron "$GITHUB_WORKSPACE/check/capture-check/main.js" 2>&1 | grep -v "ERROR:\|Fontconfig" || true
+      - name: Meeting tone on the cable (Windows diagnostic)
+        if: runner.os == 'Windows'
+        shell: bash
+        continue-on-error: true
+        working-directory: app
+        run: |
+          FF="$(cd "$GITHUB_WORKSPACE/check/capture-check" && node -p "require('ffmpeg-static')")"
+          "$FF" -hide_banner -list_devices true -f dshow -i dummy 2>&1 | grep -i "audio\|cable" || true
+          (npx electron "$GITHUB_WORKSPACE/check/capture-check/meet-main.js" > meet.log 2>&1 &)
+          sleep 8
+          curl -s http://127.0.0.1:4811/audio; echo
+          "$FF" -hide_banner -f dshow -i audio="CABLE Output (VB-Audio Virtual Cable)" -t 6 -y cable.wav 2>&1 | tail -3 || true
+          "$FF" -hide_banner -i cable.wav -af volumedetect -f null - 2>&1 | grep -E "max_volume|mean_volume" || true
+          "$FF" -hide_banner -i cable.wav -af "bandpass=f=1000:width_type=h:width=200,silencedetect=n=-35dB:d=0.3" -f null - 2>&1 | grep -c silence_end || true
+          curl -s http://127.0.0.1:4811/close || true
       - name: Results
         if: always()
         shell: bash
