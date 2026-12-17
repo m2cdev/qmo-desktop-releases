@@ -51,6 +51,8 @@ if (result.tab?.probe?.video) {
   ok("tab native size", v.width === s.width && v.height === s.height, `${v.width}x${v.height}, tab track ${s.width}x${s.height}; fps asked ${result.tab.pic.fps}, recorded ${fpsOf(v).toFixed(1)}`)
 }
 // Flash (picture) and tone (sound) times in a recording of the fake meeting, and tone minus flash per beat.
+// Only the meeting's own 1 kHz tone counts (band pass): with no sound card (GitHub's Windows runners) Chromium records
+// its built in fake input instead, a 400 Hz 20 ms beep every 0.5 s, which once read as a 125 to 165 ms "offset".
 function syncOf(f) {
   let flashes = [], tones = [], err
   try {
@@ -60,7 +62,7 @@ function syncOf(f) {
       const t = line.match(/pts_time:([\d.]+)/); if (t) ts = Number(t[1])
       const y = line.match(/YAVG=([\d.]+)/); if (y) { const v = Number(y[1]); if (v > 180 && prev <= 180) flashes.push(ts); prev = v }
     }
-    const r = require("node:child_process").spawnSync(ffmpeg, ["-v", "info", "-i", f, "-vn", "-af", "silencedetect=n=-35dB:d=0.3", "-f", "null", "-"], { encoding: "utf8", maxBuffer: 64 << 20 })
+    const r = require("node:child_process").spawnSync(ffmpeg, ["-v", "info", "-i", f, "-vn", "-af", "bandpass=f=1000:width_type=h:width=200,silencedetect=n=-35dB:d=0.3", "-f", "null", "-"], { encoding: "utf8", maxBuffer: 64 << 20 })
     tones = [...String(r.stderr).matchAll(/silence_end: ([\d.]+)/g)].map((x) => Number(x[1]))
   } catch (e) { err = String(e) }
   const offs = flashes.map((fl) => { const near = tones.reduce((b, t) => (Math.abs(t - fl) < Math.abs(b - fl) ? t : b), Infinity); return Math.abs(near - fl) < 0.8 ? Math.round((near - fl) * 1000) : null }).filter((x) => x !== null)
