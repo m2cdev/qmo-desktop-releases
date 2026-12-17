@@ -1,0 +1,102 @@
+# Edge drag check (Youssef 2026-12-17): runs the REAL Qmo Desktop main process on a real Mac and a real Windows machine
+# and sends the Q bubble's drag message through the bubble's own preload: the 0.1.128 crash payload (a -0.3 px step at
+# the left screen edge, which became -0 and made setPosition throw an uncaught "conversion failure" in the main
+# process), malformed and valid steps. See bubble-check/edge-drag.cjs.
+#
+#   gh workflow run edge-drag-check.yml --repo m2cdev/qmo-desktop-releases -f ref=<qmo-desktop ref> [-f shipped=<version>]
+#
+# With -f shipped=<version> (ref = that release's commit, for the same Electron) it runs the app code SHIPPED in that
+# release: the app.asar from Qmo-<version>-mac-arm64.zip on the Mac and from Qmo-<version>-win-x64-setup.exe on Windows.
+
+name: edge-drag-check
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "qmo-desktop ref to build"
+        required: false
+        default: main
+      shipped:
+        description: "release version to check instead of a source build (e.g. 0.1.129)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  edge:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      OUT: ${{ github.workspace }}/app/out
+      CHECKDIR: ${{ github.workspace }}/check/bubble-check
+      RESULT: ${{ github.workspace }}/result-${{ matrix.os }}.json
+      USERDATA: ${{ github.workspace }}/userdata
+      QMO_APP_URL: http://127.0.0.1:9
+      QMO_REALTIME_URL: ws://127.0.0.1:9
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: check
+      - uses: actions/checkout@v4
+        with:
+          repository: m2cdev/qmo-desktop
+          ref: ${{ inputs.ref || 'main' }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          path: app
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+        working-directory: app
+      - run: npx electron-vite build
+        if: ${{ !inputs.shipped }}
+        working-directory: app
+      - name: Use the shipped release's app code
+        if: ${{ inputs.shipped }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ inputs.shipped }}
+        run: |
+          set -euo pipefail
+          D="$GITHUB_WORKSPACE/shipped"; mkdir -p "$D"; cd "$D"
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            A="Qmo-$V-mac-arm64.zip"; gh release download "v$V" --repo "$GITHUB_REPOSITORY" -p "$A"
+            unzip -q "$A" 'Qmo.app/Contents/Resources/*'
+            ASAR="$D/Qmo.app/Contents/Resources/app.asar"
+          else
+            A="Qmo-$V-win-x64-setup.exe"; gh release download "v$V" --repo "$GITHUB_REPOSITORY" -p "$A"
+            7z x -y -ow "$A" > /dev/null
+            PKG="$(find w -name 'app-64.7z' | head -1)"; echo "package: $PKG"
+            7z x -y -ow2 "$PKG" > /dev/null
+            ASAR="$D/w2/resources/app.asar"
+          fi
+          sha256sum "$A" 2>/dev/null | tee asset.sha256 || shasum -a 256 "$A" | tee asset.sha256
+          npx -y @electron/asar extract "$ASAR" "$D/app"
+          grep '"version"' "$D/app/package.json"
+          echo "electron used: $(cd "$GITHUB_WORKSPACE/app" && node -p "require('./package.json').devDependencies.electron")"
+          echo "OUT=$D/app/out" >> "$GITHUB_ENV"
+      - name: Edge drag check
+        shell: bash
+        working-directory: app
+        run: npx electron "$CHECKDIR/edge-drag.cjs" 2>&1 | grep -v "ERROR:\|Fontconfig" || true
+      - name: Results
+        if: always()
+        shell: bash
+        run: node "$CHECKDIR/summary.cjs" "$RESULT" "${{ matrix.os }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: edge-drag-check-${{ matrix.os }}
+          path: |
+            result-${{ matrix.os }}.json
+            shipped/asset.sha256
