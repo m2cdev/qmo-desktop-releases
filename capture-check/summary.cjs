@@ -21,7 +21,7 @@ function boxes(file) {
 
 const checks = []
 const ok = (name, pass, detail) => { checks.push({ name, pass, detail }); console.log(`${pass ? "PASS" : "FAIL"} ${name}: ${detail}`) }
-for (const key of ["slide-standard", "slide-high", "meeting", "screen", "tab"]) {
+for (const key of ["slide-native", "meeting", "screen", "tab"]) {
   const r = result[key]
   if (!r || r.error) { ok(key, false, r ? r.error : "missing"); continue }
   const f = path.join(out, r.file)
@@ -35,13 +35,20 @@ for (const key of ["slide-standard", "slide-high", "meeting", "screen", "tab"]) 
   ok(`${key} format`, Boolean(v), `${v?.codec_name} ${v?.profile || ""} ${v?.width}x${v?.height} ${v?.avg_frame_rate} fps, ${vk} kbps${a ? `, audio ${a.codec_name} ${a.channels}ch` : ""}, mime ${r.mime}`)
   if (r.file.endsWith(".mp4")) ok(`${key} faststart`, order[0] === "ftyp" && order[1] === "moov" && !order.includes("moof"), order.join(" "))
 }
-if (result["slide-standard"]?.probe?.video) {
-  const v = result["slide-standard"].probe.video
-  ok("standard size", v.width === 1662 && v.height === 1080, `${v.width}x${v.height} (3024x1964 fitted to 1920x1080)`)
+const fpsOf = (v) => { const [a, b] = String(v?.avg_frame_rate || "0/1").split("/").map(Number); return b ? a / b : 0 }
+// Native size and frame rate (Youssef 2026-12-17: a 3024x1964 screen recorded at 2462x1598 in 0.1.132).
+if (result["slide-native"]?.probe?.video) {
+  const v = result["slide-native"].probe.video
+  ok("slide native size", v.width === 3024 && v.height === 1964, `${v.width}x${v.height} (3024x1964 kept as is)`)
+  ok("slide 60 fps asked, H.264 level", result["slide-native"].pic.fps === 60 || /0033/.test(result["slide-native"].mime), `fps ${result["slide-native"].pic.fps}, recorded ${fpsOf(v).toFixed(1)}, mime ${result["slide-native"].mime}, ${Math.round(result["slide-native"].requestedVideoBps / 1e5) / 10} Mbps asked`)
 }
-if (result["slide-high"]?.probe?.video) {
-  const v = result["slide-high"].probe.video
-  ok("high size", v.width === 2462 && v.height === 1600, `${v.width}x${v.height} (3024x1964 fitted to 2560x1600)`)
+if (result.screen?.probe?.video) {
+  const v = result.screen.probe.video, e = result.screen.expected
+  ok("screen native size", v.width === e.width && v.height === e.height, `${v.width}x${v.height}, screen ${result.screen.native.width}x${result.screen.native.height}, expected ${e.width}x${e.height}; fps asked ${result.screen.pic.fps}, track ${result.screen.trackSettings?.frameRate}, recorded ${fpsOf(v).toFixed(1)}`)
+}
+if (result.tab?.probe?.video) {
+  const v = result.tab.probe.video, s = result.tab.trackSettings || {}
+  ok("tab native size", v.width === s.width && v.height === s.height, `${v.width}x${v.height}, tab track ${s.width}x${s.height}; fps asked ${result.tab.pic.fps}, recorded ${fpsOf(v).toFixed(1)}`)
 }
 // Flash (picture) and tone (sound) times in a recording of the fake meeting, and tone minus flash per beat.
 function syncOf(f) {
@@ -100,6 +107,6 @@ if (!mx.error && mx.loudPeak !== undefined) {
   ok("mixer: meeting and rep each kept once", Math.abs(mx.meetingGain - 1) < 0.05 && mx.repGainAlone > 0.95 && mx.repGainBothTalk > 0.9, `meeting ${mx.meetingGain}, rep alone ${mx.repGainAlone}, rep over the meeting ${mx.repGainBothTalk}`)
   ok("mixer: two loud sides never clip", mx.loudPeak <= 1, `peak ${mx.loudPeak} (plain sum ${mx.plainSumPeak})`)
 } else ok("mixer", false, mx.error || "missing")
-ok("H.264 High profile supported", Boolean(result.mimes?.standard?.[0]?.[1]), JSON.stringify(result.mimes?.standard?.slice(0, 3)))
+ok("H.264 High profile supported (level 5.2 or 5.1)", Boolean(result.mimes?.["34"]?.[0]?.[1] || result.mimes?.["34"]?.[1]?.[1]), JSON.stringify(result.mimes?.["34"]?.slice(0, 3)))
 result.checks = checks
 fs.writeFileSync(path.join(out, `summary-${os}.json`), JSON.stringify(result, null, 2))
