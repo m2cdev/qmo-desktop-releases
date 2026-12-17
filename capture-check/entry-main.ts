@@ -37,7 +37,7 @@ async function startTab(url: string): Promise<string> {
   let id = 0, buf = ""
   const pending = new Map<number, (m: any) => void>()
   inp.on("data", (d) => { buf += d; let i; while ((i = buf.indexOf("\0")) >= 0) { const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1); if (m.id && pending.has(m.id)) { pending.get(m.id)!(m); pending.delete(m.id) } } })
-  const send = (method: string, params: object = {}) => new Promise<any>((r) => { const i = ++id; pending.set(i, r); out.write(JSON.stringify({ id: i, method, params }) + "\0") })
+  const send = (method: string, params: object = {}, sessionId?: string) => new Promise<any>((r) => { const i = ++id; pending.set(i, r); out.write(JSON.stringify({ id: i, method, params, ...(sessionId ? { sessionId } : {}) }) + "\0") })
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
   await sleep(3000)
   const ld = await send("Extensions.loadUnpacked", { path: EXT }); log("chrome loadUnpacked " + JSON.stringify(ld.result || ld.error))
@@ -46,6 +46,26 @@ async function startTab(url: string): Promise<string> {
   const all = await send("Target.getTargets", { filter: [{ type: "tab" }] })
   const tab = (all.result?.targetInfos || []).find((x: any) => x.type === "tab" && String(x.url).includes("slide.html"))
   const tr = await send("Extensions.triggerAction", { id: ld.result?.id, targetId: tab?.targetId }); log("chrome triggerAction " + JSON.stringify(tr.result || tr.error))
+  // Since 0.1.132 the toolbar button opens a popup and the rep presses Record this tab there (tabCapture needs that
+  // click), so the check presses it the same way.
+  let popup: any = null
+  for (let i = 0; i < 20 && !popup; i++) {
+    await sleep(500)
+    const ts = await send("Target.getTargets")
+    popup = (ts.result?.targetInfos || []).find((x: any) => String(x.url).endsWith("/popup.html"))
+  }
+  log("chrome popup " + (popup ? popup.url : "not found"))
+  if (popup) {
+    const at = await send("Target.attachToTarget", { targetId: popup.targetId, flatten: true })
+    const sid = at.result?.sessionId
+    let clicked: any = null
+    for (let i = 0; i < 20; i++) {
+      clicked = await send("Runtime.evaluate", { expression: "(() => { const b = document.getElementById('record'); if (!b || b.closest('section')?.hidden || b.disabled) return false; b.click(); return true })()", userGesture: true, returnByValue: true }, sid)
+      if (clicked.result?.result?.value === true) break
+      await sleep(500)
+    }
+    log("chrome popup Record this tab " + JSON.stringify(clicked?.result?.result?.value ?? clicked?.error))
+  }
   return ld.result?.id || ""
 }
 
