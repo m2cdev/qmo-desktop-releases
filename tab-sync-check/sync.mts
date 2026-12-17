@@ -34,7 +34,8 @@ let bridge: Awaited<ReturnType<typeof startTabBridge>>
 const onMsg = async (m: Record<string, unknown>) => {
   got.push(m)
   if (m.type !== "ice" && m.type !== "offer") log(`desktop <- ${JSON.stringify(m).slice(0, 120)}`)
-  if (m.type === "hello") { bridge.send({ type: "ready", maxWidth: 4096, maxHeight: 2304, fps: 60 }); bridge.control({ type: "cancel" }) }
+  // tab-receiver.ts: a dialer tab shared for Coach this tab is read at COACH_FPS (2); a meeting tab at up to 60.
+  if (m.type === "hello") { bridge.send({ type: "ready", maxWidth: 4096, maxHeight: 2304, fps: m.purpose === "coach" ? 2 : 60 }); bridge.control({ type: "cancel" }) }
   if (m.type === "offer") {
     const sdp = await ev(recvS, `(async()=>{window.ice=[];window.nf=0;window.trk=null;if(window.pc)window.pc.close();const pc=new RTCPeerConnection({iceServers:[]});window.pc=pc;pc.onicecandidate=e=>{if(e.candidate)window.ice.push(e.candidate.toJSON())};pc.ontrack=e=>{window.trk=e.track;const v=document.createElement('video');v.muted=true;v.srcObject=new MediaStream([e.track]);v.play();window.v=v;const cb=()=>{window.nf++;v.requestVideoFrameCallback(cb)};v.requestVideoFrameCallback(cb)};await pc.setRemoteDescription({type:'offer',sdp:${JSON.stringify(m.sdp)}});const a=await pc.createAnswer();await pc.setLocalDescription(a);return a.sdp})()`)
     bridge.send({ type: "answer", sdp })
@@ -53,17 +54,20 @@ const mk = async (u: string) => { await send("Target.createTarget", { url: u });
 const recv = await mk("http://127.0.0.1:4821/recv"); recvS = await attach(recv.targetId)
 const swS = await attach((await targets()).find((x: any) => x.type === "service_worker" && String(x.url).includes(ext)).targetId)
 const recState = async () => await ev(swS, `chrome.storage.session.get(null).then(x=>JSON.stringify({rec:x.rec&&x.rec.state,err:x.rec&&x.rec.error,pending:!!x.pending,grants:(x.grants||[]).length}))`)
-const popupAction = async (tabTarget: string, click?: string) => {
+const popupAction = async (tabTarget: string, click?: string, read?: string) => {
   const tr = await send("Extensions.triggerAction", { id: ext, targetId: tabTarget }); if (tr.error) log("trigger " + JSON.stringify(tr.error)); await sleep(900)
-  const p = (await targets()).find((x: any) => String(x.url).endsWith("/popup.html"))
+  let p: any = null
+  for (let i = 0; i < 30 && !p; i++) { p = (await targets()).find((x: any) => String(x.url).endsWith("/popup.html")); if (!p) await sleep(100) }
   if (!p) return "no popup"
   const ps = await attach(p.targetId)
   await sleep(500)
   const shown = await ev(ps, `[...document.querySelectorAll('main section')].filter(s=>!s.hidden).map(s=>s.id).join(',')`)
+  const said = read ? await ev(ps, read) : ""
   if (click) await ev(ps, `document.getElementById(${JSON.stringify(click)}).click()`)
-  await sleep(300)
+  await sleep(click ? 900 : 300)
+  const after = click ? await ev(ps, `[...document.querySelectorAll('main section')].filter(s=>!s.hidden).map(s=>s.id+':'+(s.querySelector('#errorText')?.textContent||'')).join(',')`) : ""
   await send("Target.closeTarget", { targetId: p.targetId })
-  return shown
+  return read ? `${shown} | ${said}${after ? " | " + after : ""}` : after ? `${shown} | ${after}` : shown
 }
 const frames = async () => Number(await ev(recvS, `(async()=>{if(!window.pc)return 0;let n=0;(await window.pc.getStats()).forEach(r=>{if(r.type==='inbound-rtp'&&r.kind==='video')n=r.framesDecoded||0});return n-(window.nf0||0)})()`))
 const live = async (ms = 8000) => until(async () => (await frames()) > 20, ms)
@@ -124,6 +128,49 @@ await sleep(500)
 const s9 = await popupAction(tabB.tabTargetId)
 await sleep(1500)
 check("9b after Cancel in the desktop, opening Qmo on a tab starts nothing", !got.some((m) => m.type === "hello"), `popup ${s9}; ${await recState()}`)
+// 12. Coach this tab (Youssef 2026-12-17: cold calls on a web dialer in Chrome). The same share, said to be for coaching.
+const tabC = await mk("http://127.0.0.1:4821/dialer-c")
+await send("Target.activateTarget", { targetId: tabC.targetId }); await sleep(500)
+got.length = 0
+await ev(recvS, "window.nf0=0")
+const s12 = await popupAction(tabC.tabTargetId, "coach")
+const coachHello = () => got.find((m) => m.type === "hello")
+const slowLive = async () => until(async () => (await frames()) > 3, 8000)
+check("12 Coach this tab in Chrome reaches the desktop as a coach share from Chrome", (await until(() => coachHello()?.purpose === "coach" && coachHello()?.from === "chrome", 4000)) && (await slowLive()), `popup ${s12}; hello ${JSON.stringify(coachHello() ? { purpose: coachHello()!.purpose, from: coachHello()!.from } : null)}`)
+const badgeC = await ev(swS, `chrome.tabs.query({}).then(async ts=>{const t=ts.find(x=>String(x.url).includes('/dialer-c'));return t?await chrome.action.getBadgeText({tabId:t.id}):'no tab'})`)
+const s12b = await popupAction(tabC.tabTargetId, undefined, `document.getElementById('liveWhat').textContent+' / '+document.getElementById('stopText').textContent`)
+check("12b Chrome shows it is coaching (LIVE badge, Coaching, Stop coaching)", badgeC === "LIVE" && /Coaching \/ Stop coaching/.test(s12b), `badge ${badgeC}; popup ${s12b}`)
+// 12c. While coaching, Record this tab on a meeting tab is refused: one share at a time, never switched to a recording.
+got.length = 0
+const s12c = await popupAction(tabA.tabTargetId, "record")
+await sleep(1200)
+check("12c Record this tab while coaching is refused and coaching keeps going", !got.some((m) => m.type === "hello" || m.type === "bye") && /coaching another tab/i.test(s12c) && String(await recState()).includes('"rec":"live"'), `popup ${s12c}; ${JSON.stringify(got.map((m) => m.type))}`)
+// 12d. Stop session in the desktop stops the coaching in Chrome.
+bridge.send({ type: "stop" })
+check("12d desktop Stop session stops coaching in Chrome", await until(async () => !String(await recState()).includes('"rec":"'), 4000), String(await recState()))
+// 13. Start cold-call session on "A Chrome tab" in the desktop: the dialer tab (clicked once) is shared for coaching, no click.
+await send("Target.activateTarget", { targetId: tabC.targetId }); await sleep(500)
+got.length = 0
+await ev(recvS, "window.nf0=0")
+bridge.control({ type: "record", purpose: "coach" })
+check("13 desktop Start on a Chrome tab coaches the dialer tab with no click", (await until(() => coachHello()?.purpose === "coach" && coachHello()?.from === "desktop", 4000)) && (await slowLive()) && !got.some((m) => m.type === "need_click"), `hello ${JSON.stringify(coachHello() ?? null)?.slice(0, 120)}`)
+// 13b. Stop coaching in Chrome ends the desktop's session. (A popup opened in the first seconds of a share closes when
+// Chrome shows its "sharing this tab" bar, so the rep's Stop comes a few seconds in, as in real use.)
+await sleep(3000)
+got.length = 0
+const s13 = await popupAction(tabC.tabTargetId, "stop")
+check("13b Stop coaching in Chrome tells the desktop (bye)", await until(() => got.some((m) => m.type === "bye" || m.type === "gone"), 4000), `popup ${s13}`)
+await sleep(800)
+// 13c. Desktop asks for a dialer tab on a never-clicked tab: the one click there starts coaching (not a recording).
+const tabD = await mk("http://127.0.0.1:4821/dialer-d")
+await send("Target.activateTarget", { targetId: tabD.targetId }); await sleep(500)
+got.length = 0
+bridge.control({ type: "record", purpose: "coach" })
+await until(() => got.some((m) => m.type === "need_click"), 4000)
+const pendTitle = await ev(swS, `chrome.action.getTitle({})`)
+await popupAction(tabD.tabTargetId)
+check("13c after the one click the dialer tab is coached", (await until(() => coachHello()?.purpose === "coach" && coachHello()?.from === "desktop", 4000)) && /coach/i.test(String(pendTitle)), `title while waiting: ${pendTitle}`)
+bridge.send({ type: "stop" }); await sleep(800)
 // 10. Desktop quits and comes back: the extension relinks by itself.
 bridge.close()
 check("10a desktop gone: extension sees it", await until(async () => !(await ev(swS, "!!(link&&link.readyState===1)")), 3000))
