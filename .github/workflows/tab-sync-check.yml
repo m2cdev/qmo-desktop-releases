@@ -44,7 +44,7 @@ jobs:
         shell: bash
         run: |
           mkdir run && cp check/tab-sync-check/sync.mts app/src/main/tab-bridge.ts run/
-          cd run && npm init -y >/dev/null && npm i ws@8 --no-audit --no-fund >/dev/null
+          cd run && npm init -y >/dev/null && npm pkg set type=module && npm i ws@8 --no-audit --no-fund >/dev/null
           node -e "const m=require('../app/extension/manifest.json'); console.log('extension', m.version, m.permissions.join(','))"
       - name: Chrome version
         shell: bash
