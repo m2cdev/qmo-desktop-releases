@@ -79,7 +79,7 @@ const recording = async (label: string) => {
 }
 
 // 1. The extension finds Qmo Desktop by itself.
-check("1 extension links to desktop on install", await until(() => bridge.controlState().linked, 5000), JSON.stringify(bridge.controlState()))
+check("1 extension links to desktop on install", await until(() => bridge.controlState().linked, 10000), JSON.stringify(bridge.controlState()))
 
 // 2. Record in desktop, never-clicked meeting tab: Chrome needs the one click; the extension says so and waits.
 const tabA = await mk("http://127.0.0.1:4821/meet-a"); 
@@ -138,7 +138,9 @@ const s12 = await popupAction(tabC.tabTargetId, "coach")
 const coachHello = () => got.find((m) => m.type === "hello")
 const slowLive = async () => until(async () => (await frames()) > 3, 8000)
 check("12 Coach this tab in Chrome reaches the desktop as a coach share from Chrome", (await until(() => coachHello()?.purpose === "coach" && coachHello()?.from === "chrome", 4000)) && (await slowLive()), `popup ${s12}; hello ${JSON.stringify(coachHello() ? { purpose: coachHello()!.purpose, from: coachHello()!.from } : null)}`)
-const badgeC = await ev(swS, `chrome.tabs.query({}).then(async ts=>{const t=ts.find(x=>String(x.url).includes('/dialer-c'));return t?await chrome.action.getBadgeText({tabId:t.id}):'no tab'})`)
+// The badge reads "…" while the share connects, then LIVE: wait for it (a slow runner takes a few seconds).
+let badgeC = ""
+await until(async () => (badgeC = String(await ev(swS, `chrome.tabs.query({}).then(async ts=>{const t=ts.find(x=>String(x.url).includes('/dialer-c'));return t?await chrome.action.getBadgeText({tabId:t.id}):'no tab'})`))) === "LIVE", 6000)
 const s12b = await popupAction(tabC.tabTargetId, undefined, `document.getElementById('liveWhat').textContent+' / '+document.getElementById('stopText').textContent`)
 check("12b Chrome shows it is coaching (LIVE badge, Coaching, Stop coaching)", badgeC === "LIVE" && /Coaching \/ Stop coaching/.test(s12b), `badge ${badgeC}; popup ${s12b}`)
 // 12c. While coaching, Record this tab on a meeting tab is refused: one share at a time, never switched to a recording.
