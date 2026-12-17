@@ -75,15 +75,20 @@ const popupAction = async (tabTarget: string, click?: string, read?: string) => 
   return read ? `${shown} | ${said}${after ? " | " + after : ""}` : after ? `${shown} | ${after}` : shown
 }
 const frames = async () => Number(await ev(recvS, `(async()=>{if(!window.pc)return 0;let n=0;(await window.pc.getStats()).forEach(r=>{if(r.type==='inbound-rtp'&&r.kind==='video')n=r.framesDecoded||0});return n-(window.nf0||0)})()`))
-// The stand-in records H.264 like the app (VP8 at 1960x1100 starved on the 3-core runner: 0 bytes in 5 s).
 // GitHub's Apple silicon runner (3 cores, no GPU) decodes a 1960x1100 share at 8 to 22 fps, and right after the share
 // starts sometimes under 2 fps for a while: give it 30 s to show 20 frames. Its VP8 encoder can also hand over the
 // stand-in recording's data seconds after stop.
 const live = async (ms = 30000) => until(async () => (await frames()) > 20, ms)
 const recording = async (label: string) => {
-  const r = await ev(recvS, `(async()=>{const t=window.trk;if(!t)return 'no track';const mt=['video/mp4;codecs=avc1.640033','video/webm;codecs=vp8'].find(x=>MediaRecorder.isTypeSupported(x));const rec=new MediaRecorder(new MediaStream([t]),{mimeType:mt,videoBitsPerSecond:2e6});const ch=[];rec.ondataavailable=e=>ch.push(e.data);const fd=async()=>{let n=0;(await window.pc.getStats()).forEach(r=>{if(r.type==='inbound-rtp'&&r.kind==='video')n=r.framesDecoded||0});return n};const stopped=new Promise(r=>rec.onstop=r);const f0=await fd();rec.start(1000);await new Promise(r=>setTimeout(r,5000));if(rec.state!=='inactive')rec.stop();await Promise.race([stopped,new Promise(r=>setTimeout(r,12000))]);const b=new Blob(ch);return JSON.stringify({bytes:b.size,w:window.v.videoWidth,h:window.v.videoHeight,fps:Math.round(((await fd())-f0)/5)})})()`)
-  log(`${label} recording: ${r}`)
-  try { const j = JSON.parse(String(r)); return j.bytes > 5_000 && j.w > 0 && j.fps >= 5 ? r : "" } catch { return "" }
+  // Which recorder works on a GitHub runner varies: Intel's H.264 one handed over 0 bytes, Apple silicon's VP8 one
+  // starved at 1960x1100. Try VP8, then H.264 (the app's), 5 s each.
+  let r: unknown = ""
+  for (const mt of ["video/webm;codecs=vp8", "video/mp4;codecs=avc1.640033"]) {
+    r = await ev(recvS, `(async()=>{const t=window.trk;if(!t)return 'no track';const mt=${JSON.stringify(mt)};if(!MediaRecorder.isTypeSupported(mt))return JSON.stringify({bytes:0,unsupported:mt});const rec=new MediaRecorder(new MediaStream([t]),{mimeType:mt,videoBitsPerSecond:2e6});const ch=[];rec.ondataavailable=e=>ch.push(e.data);const fd=async()=>{let n=0;(await window.pc.getStats()).forEach(r=>{if(r.type==='inbound-rtp'&&r.kind==='video')n=r.framesDecoded||0});return n};const stopped=new Promise(r=>rec.onstop=r);const f0=await fd();rec.start(1000);await new Promise(r=>setTimeout(r,5000));if(rec.state!=='inactive')rec.stop();await Promise.race([stopped,new Promise(r=>setTimeout(r,12000))]);const b=new Blob(ch);return JSON.stringify({mime:mt,bytes:b.size,w:window.v.videoWidth,h:window.v.videoHeight,fps:Math.round(((await fd())-f0)/5)})})()`)
+    log(`${label} recording: ${r}`)
+    try { const j = JSON.parse(String(r)); if (j.bytes > 5_000 && j.w > 0 && j.fps >= 5) return r } catch { /* next */ }
+  }
+  return ""
 }
 
 // 1. The extension finds Qmo Desktop by itself.
