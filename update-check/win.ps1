@@ -102,9 +102,11 @@ Shot '1-dialog'
 $h = Dialog
 if ($h -eq [IntPtr]::Zero) { Bad 'dialog still up for the button check'; $btns = @(); $texts = '' } else {
 $el = [System.Windows.Automation.AutomationElement]::FromHandle($h)
-$btnCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
-$btns = @($el.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond) | ForEach-Object { $_.Current.Name } | Where-Object { $_ -and $_ -notmatch '^(Close|Schlie|Fermer|Cerrar|Fechar|Chiudi)' })
-$texts = @($el.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name }) -join ' | '
+# A Windows task dialog does not expose its button as a Button control, so read every named element and drop the
+# icon, the message and the detail: what is left is the buttons.
+$names = @($el.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name } | Where-Object { $_ })
+$texts = $names -join ' | '
+$btns = @($names | Where-Object { $_ -notmatch 'Icon$|is ready to install|restarts to finish|^Qmo update$|^(Close|Schlie|Fermer|Cerrar|Fechar|Chiudi)' } | Select-Object -Unique)
 }
 Log "dialog buttons: $($btns -join ', ') // texts: $texts"
 if ($btns.Count -eq 1 -and $btns[0] -eq 'Update now') { Ok 'only button is Update now' } else { Bad "only button is Update now (got: $($btns -join ', '))" }
