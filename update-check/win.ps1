@@ -1,8 +1,9 @@
 # Update check (test, not shipped): installs the RELEASED Qmo for Windows, points it at a local feed that offers
-# 99.0.0 (the same released installer), and checks the native "Restart to update" dialog:
+# 99.0.0 (the same released installer), and checks the native update dialog (0.1.137+, Youssef 2026-12-18: one button
+# "Update now", no What's new, no Later):
 #   1. it appears once the download finished, always on top (FindWindow "Qmo update" + screenshot)
-#   2. Later (Escape) closes it and Qmo keeps running
-#   3. after a relaunch it appears again; Restart to update (Enter) quits Qmo, runs the installer and reopens Qmo
+#   2. its only button is "Update now" and it has no What's new (UI Automation)
+#   3. Update now (Enter) quits Qmo, runs the installer and reopens Qmo
 # env: VERSION, REPO
 param([string]$Out)
 $ErrorActionPreference = 'Continue'
@@ -11,7 +12,7 @@ $script:Fail = 0
 function Log($m) { $l = "[$(Get-Date -Format HH:mm:ss)] $m"; Write-Host $l; Add-Content "$Out\log.txt" $l }
 function Ok($m) { Log "PASS $m" }
 function Bad($m) { Log "FAIL $m"; $script:Fail = 1 }
-Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
 Add-Type -TypeDefinition @'
 using System; using System.Text; using System.Runtime.InteropServices;
 public class W {
@@ -97,27 +98,25 @@ $d = Describe; Log $d
 if ($d -match 'topmost=True|ownerTopmost=True') { Ok 'dialog is always on top' } else { Bad 'dialog is always on top' }
 Start-Sleep 2
 Shot '1-dialog'
-# 2. Later
-Press '{ESC}'
-Start-Sleep 3
-if ((Dialog) -eq [IntPtr]::Zero) { Ok 'Later closes the dialog' } else { Bad 'Later closes the dialog' }
-if (Alive $id) { Ok 'Qmo keeps running after Later' } else { Bad 'Qmo keeps running after Later' }
-Shot '2-after-later'
-Start-Sleep 12
-if ((Dialog) -eq [IntPtr]::Zero) { Ok 'Later is not asked again right away (12 s)' } else { Bad 'Later is not asked again right away' }
+# 2. Only "Update now", no What's new
+$h = Dialog
+if ($h -eq [IntPtr]::Zero) { Bad 'dialog still up for the button check'; $btns = @(); $texts = '' } else {
+$el = [System.Windows.Automation.AutomationElement]::FromHandle($h)
+$btnCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+$btns = @($el.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond) | ForEach-Object { $_.Current.Name } | Where-Object { $_ -and $_ -notmatch '^(Close|Schlie|Fermer|Cerrar|Fechar|Chiudi)' })
+$texts = @($el.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name }) -join ' | '
+}
+Log "dialog buttons: $($btns -join ', ') // texts: $texts"
+if ($btns.Count -eq 1 -and $btns[0] -eq 'Update now') { Ok 'only button is Update now' } else { Bad "only button is Update now (got: $($btns -join ', '))" }
+if ($texts -match "What.s new|Later") { Bad "no What's new / Later in the dialog" } else { Ok "no What's new / Later in the dialog" }
 
-# 3. Relaunch, Restart to update
-Get-Process Qmo -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 3
+# 3. Update now
 $created0 = (Get-Item $exe).LastWriteTimeUtc
-$old = Launch
-if (!(WaitDownload)) { Bad 'update downloaded (relaunch)' }
-if (WaitDialog) { Ok 'dialog shown again after relaunch' } else { Bad 'dialog shown again after relaunch' }
-Log (Describe)
-Shot '3-dialog-again'
+$old = $id
 Press '~'
 $installer = $false
 for ($i = 1; $i -le 30; $i++) { if (Get-Process | Where-Object { $_.Path -like '*qmo-update-*' }) { $installer = $true }; if (!(Alive $old)) { break }; Start-Sleep 1 }
-if (!(Alive $old)) { Ok "Restart to update quits Qmo (${i}s)" } else { Bad 'Restart to update quits Qmo' }
+if (!(Alive $old)) { Ok "Update now quits Qmo (${i}s)" } else { Bad 'Update now quits Qmo' }
 $new = $null
 for ($i = 1; $i -le 120; $i++) {
   if (Get-Process | Where-Object { $_.Path -like '*qmo-update-*' }) { $installer = $true }
