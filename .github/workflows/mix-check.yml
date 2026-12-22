@@ -1,0 +1,62 @@
+# Mix check (Youssef 2026-12-22, the other side heard twice in meeting recordings): on a real Mac and a real Windows
+# machine, the app's built meeting mixer (src/renderer/public/qmo-mix-worklet.js from qmo-desktop at <ref>) runs in the
+# app's own Electron under the app's exact page security policy, and must:
+#   1. start the WebRTC echo canceller (not the fallback),
+#   2. take the meeting's copy that the mic hears through the speakers down by more than 20 dB,
+#   3. keep the rep's voice untouched when the meeting is not reaching the mic (headphones).
+#
+#   gh workflow run mix-check.yml --repo m2cdev/qmo-desktop-releases -f ref=<qmo-desktop ref>
+
+name: mix-check
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "qmo-desktop ref to check"
+        required: false
+        default: main
+      mac:
+        description: "Mac runner (macos-15 is Apple silicon; macos-15-intel when Apple silicon runners are busy)"
+        required: false
+        default: macos-15
+
+permissions:
+  contents: read
+
+jobs:
+  mix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ["${{ inputs.mac || 'macos-15' }}", windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: check
+      - uses: actions/checkout@v4
+        with:
+          repository: m2cdev/qmo-desktop
+          ref: ${{ inputs.ref || 'main' }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          path: app
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+        working-directory: app
+      - name: Mixer tests (the app's own)
+        working-directory: app
+        shell: bash
+        run: npx tsx --test src/renderer/src/lib/meeting-mix.test.ts
+      - name: Build the check from the app's code
+        shell: bash
+        run: bash check/mix-check/build.sh "$GITHUB_WORKSPACE/mixout"
+      - name: Mix check in the app's Electron
+        shell: bash
+        working-directory: app
+        run: npx electron "$GITHUB_WORKSPACE/check/mix-check/main.cjs" "$GITHUB_WORKSPACE/mixout" 2>&1 | grep -v "ERROR:\|Fontconfig" ; exit ${PIPESTATUS[0]}
