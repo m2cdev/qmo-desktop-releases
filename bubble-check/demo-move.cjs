@@ -113,7 +113,7 @@ async function run() {
   for (let t = 0; t < 15000; t += 300) { if (w.isVisible() && (await inPage(w, BAR_JS).catch(() => null))) break; await wait(300) }
   await wait(1500)
   // Away from the corner it docked in, so both drags have room.
-  w.setBounds({ x: a.x + Math.round(a.width * 0.45), y: a.y + Math.round(a.height * 0.2), width: 380, height: Math.min(560, a.height - 120) })
+  w.setBounds({ x: a.x + Math.round(a.width * 0.45), y: a.y + 60, width: 380, height: Math.min(360, a.height - 260) })
   await wait(800)
   const bar = await inPage(w, BAR_JS).catch((e) => ({ error: String(e) }))
   res.info.bar = bar
@@ -186,7 +186,8 @@ async function run() {
   // 4. Windows: the persistent window-rect helper the coached-screen follow uses reads this window's real rect.
   if (WIN && VARIANT === "after") {
     const { windowRectLoopScript } = require(path.join(HARNESS, "winrect.cjs"))
-    const ps = cp.spawn("powershell", ["-NoProfile", "-NonInteractive", "-Command", windowRectLoopScript()], { stdio: ["pipe", "pipe", "pipe"] })
+    const ps = cp.spawn("powershell", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(windowRectLoopScript(), "utf16le").toString("base64")], { stdio: ["pipe", "pipe", "pipe"] })
+    let err = ""; ps.stderr.on("data", (x) => { err += x })
     let out = ""; ps.stdout.on("data", (x) => { out += x })
     const hwnd = w.getNativeWindowHandle()
     const h = hwnd.length >= 8 ? hwnd.readBigUInt64LE(0) : BigInt(hwnd.readUInt32LE(0))
@@ -197,9 +198,11 @@ async function run() {
       ps.stdin.write(`${h}\n`)
       for (let t = 0; t < 15000 && !out.slice(before).includes("\n"); t += 100) await wait(100)
       const line = out.slice(before).trim().split(/\r?\n/)[0]
-      const [L, T, R, B] = (line || "").split(",").map(Number)
-      const dip = Number.isFinite(L) ? screen.screenToDipRect(null, { x: L, y: T, width: R - L, height: B - T }) : null
-      reads.push({ line, dip, bounds: w.getBounds() })
+      // Same parse and conversion as the shipped hwndRectFast (parseRect, then screenToDipRect(null, r)).
+      const m = /^(-?\d+),(-?\d+),(-?\d+),(-?\d+)$/.exec((line || "").trim())
+      let dip = null, convErr = null
+      if (m) { const [L, T, R, B] = m.slice(1).map(Number); try { dip = screen.screenToDipRect(null, { x: L, y: T, width: R - L, height: B - T }) } catch (e) { convErr = String(e) } }
+      reads.push({ line, dip, convErr, bounds: w.getBounds(), stderr: err.slice(0, 400) })
     }
     ps.stdin.end(); ps.kill()
     res.info.winRect = reads
