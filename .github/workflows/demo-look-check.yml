@@ -1,0 +1,81 @@
+# Demo window look check (Demo Engine PRD 1.0 section 8; Youssef 2026-12-22 "invisible so I can see the prospect"):
+# on a real Mac and a real Windows machine, the demo coach page in a window with the Demo Engine window's exact options,
+# over a meeting picture, photographed with the OS screenshot tool, old look vs clear look. See bubble-check/demo-look.cjs.
+#
+#   gh workflow run demo-look-check.yml --repo m2cdev/qmo-desktop-releases -f harness=<url of base64 tar.gz> [-f mac=macos-15-intel]
+#
+# The harness (the App's DemoCoachWindow built with a stub bridge) is fetched from the URL, not kept in this repo.
+
+name: demo-look-check
+
+on:
+  workflow_dispatch:
+    inputs:
+      harness:
+        description: "URL of the harness: base64 of a tar.gz with coach-before.html, coach-after.html, before.js, after.js, meeting.jpg"
+        required: true
+      ref:
+        description: "qmo-desktop ref (its Electron version is used)"
+        required: false
+        default: main
+      mac:
+        description: "Mac runner (macos-15 Apple silicon; macos-15-intel when busy)"
+        required: false
+        default: macos-15
+
+permissions:
+  contents: read
+
+jobs:
+  look:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ["${{ inputs.mac || 'macos-15' }}", windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      CHECKDIR: ${{ github.workspace }}/check/bubble-check
+      RESULT: ${{ github.workspace }}/result-${{ matrix.os }}.json
+      SHOTS: ${{ github.workspace }}/shots
+      HARNESS: ${{ github.workspace }}/harness
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: check
+      - uses: actions/checkout@v4
+        with:
+          repository: m2cdev/qmo-desktop
+          ref: ${{ inputs.ref || 'main' }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          path: app
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+        working-directory: app
+      - name: Fetch harness
+        shell: bash
+        env:
+          URL: ${{ inputs.harness }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$HARNESS"; curl -fsSL "$URL" -o h.b64; base64 -d h.b64 > h.tgz; tar xzf h.tgz -C "$HARNESS"; ls -la "$HARNESS"
+      - name: Look check
+        shell: bash
+        working-directory: app
+        run: npx electron "$CHECKDIR/demo-look.cjs" 2>&1 | grep -v "ERROR:\|Fontconfig" || true
+      - name: Results
+        if: always()
+        shell: bash
+        run: node "$CHECKDIR/summary.cjs" "$RESULT" "${{ matrix.os }}" && (cat "$RESULT" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.stringify(JSON.parse(s).info)))')
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: demo-look-check-${{ matrix.os }}
+          retention-days: 3
+          path: |
+            result-${{ matrix.os }}.json
+            shots/
