@@ -78,7 +78,7 @@ jobs:
           grep '"version"' "$D/app/package.json"
           node -e '
             const fs=require("fs"),p=require("path");const files=[];const walk=(d)=>{for(const f of fs.readdirSync(d)){const q=p.join(d,f);fs.statSync(q).isDirectory()?walk(q):/\.js$/.test(f)&&files.push(q)}};walk(process.argv[1]);
-            let hit=null;for(const f of files){const s=fs.readFileSync(f,"utf8");const i=s.indexOf("demo-coach");if(i<0)continue;const m=s.match(/setContentProtection\((true|!0)\)/g);if(m)hit={file:p.relative(process.argv[1],f),calls:m.length}}
+            let hit=null;for(const f of files){const s=fs.readFileSync(f,"utf8");const i=s.indexOf("demo-coach");if(i<0)continue;const m=s.match(/setContentProtection\((true|!0)\)/g)||[];const h=s.match(/setCaptureProtection\(w, (true|!0)\)/g)||[];const reShow=/function setCaptureProtection\([^]{0,600}setContentProtection[^]{0,300}\.on\("show"/.test(s);if(m.length||(h.length&&reShow))hit={file:p.relative(process.argv[1],f),calls:m.length,helperCalls:h.length,reappliedOnShow:reShow}}
             const out={shippedHasProtection:!!hit,hit};console.log(JSON.stringify(out));fs.writeFileSync(process.env.GITHUB_WORKSPACE+"/shipped.json",JSON.stringify(out));if(!hit)process.exit(1)' "$D/app/out"
       - name: Capture exclusion check
         shell: bash
