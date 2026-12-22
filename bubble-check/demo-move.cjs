@@ -186,27 +186,34 @@ async function run() {
   // 4. Windows: the persistent window-rect helper the coached-screen follow uses reads this window's real rect.
   if (WIN && VARIANT === "after") {
     const { windowRectLoopScript } = require(path.join(HARNESS, "winrect.cjs"))
-    const ps = cp.spawn("powershell", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(windowRectLoopScript(), "utf16le").toString("base64")], { stdio: ["pipe", "pipe", "pipe"] })
-    let err = ""; ps.stderr.on("data", (x) => { err += x })
-    let out = ""; ps.stdout.on("data", (x) => { out += x })
     const hwnd = w.getNativeWindowHandle()
     const h = hwnd.length >= 8 ? hwnd.readBigUInt64LE(0) : BigInt(hwnd.readUInt32LE(0))
-    const reads = []
-    for (let i = 0; i < 2; i++) {
-      if (i === 1) { const bb = w.getBounds(); w.setBounds({ ...bb, x: bb.x + 50 }); await wait(500) }
-      const before = out.length
-      ps.stdin.write(`${h}\n`)
-      for (let t = 0; t < 15000 && !out.slice(before).includes("\n"); t += 100) await wait(100)
-      const line = out.slice(before).trim().split(/\r?\n/)[0]
-      // Same parse and conversion as the shipped hwndRectFast (parseRect, then screenToDipRect(null, r)).
-      const m = /^(-?\d+),(-?\d+),(-?\d+),(-?\d+)$/.exec((line || "").trim())
-      let dip = null, convErr = null
-      if (m) { const [L, T, R, B] = m.slice(1).map(Number); try { dip = screen.screenToDipRect(null, { x: L, y: T, width: R - L, height: B - T }) } catch (e) { convErr = String(e) } }
-      reads.push({ line, dip, convErr, bounds: w.getBounds(), stderr: err.slice(0, 400) })
+    const enc = Buffer.from(windowRectLoopScript(), "utf16le").toString("base64")
+    const exe = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+    const variants = { shipped: ["-NoProfile", "-NonInteractive", "-EncodedCommand", enc], inputNone: ["-NoProfile", "-NonInteractive", "-InputFormat", "None", "-EncodedCommand", enc], command: ["-NoProfile", "-NonInteractive", "-Command", windowRectLoopScript()] }
+    const conv = (r, win) => { try { return { ok: screen.screenToDipRect(win, r) } } catch (e) { return { err: String(e).slice(0, 160) } } }
+    res.info.winRect = {}
+    for (const [name, args] of Object.entries(variants)) {
+      const t0 = Date.now()
+      const ps = cp.spawn(exe, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
+      let out = "", err = ""; ps.stdout.on("data", (x) => { out += x }); ps.stderr.on("data", (x) => { err += x })
+      const reads = []
+      for (let i = 0; i < 2; i++) {
+        if (i === 1) { const bb = w.getBounds(); w.setBounds({ ...bb, x: bb.x + 50 }); await wait(500) }
+        const before = out.length
+        ps.stdin.write(`${h}\n`)
+        for (let t = 0; t < 25000 && !out.slice(before).includes("\n"); t += 100) await wait(100)
+        const line = out.slice(before).trim().split(/\r?\n/)[0]
+        const m = /^(-?\d+),(-?\d+),(-?\d+),(-?\d+)$/.exec((line || "").trim())
+        const r = m ? (([L, T, R, B]) => ({ x: L, y: T, width: R - L, height: B - T }))(m.slice(1).map(Number)) : null
+        reads.push({ ms: Date.now() - t0, line, nullWin: r && conv(r, null), withWin: r && conv(r, w), bounds: w.getBounds() })
+      }
+      ps.stdin.end(); ps.kill()
+      res.info.winRect[name] = { reads, stderr: err.slice(0, 300) }
+      log(`winrect ${name}: ${JSON.stringify(res.info.winRect[name])}`)
     }
-    ps.stdin.end(); ps.kill()
-    res.info.winRect = reads
-    check("Windows rect helper answers twice from one PowerShell and matches the window", reads.every((r) => r.dip && Math.abs(r.dip.x - r.bounds.x) <= 2 && Math.abs(r.dip.y - r.bounds.y) <= 2), reads)
+    const ok = (v) => v && v.reads.every((r) => r.nullWin && r.nullWin.ok && Math.abs(r.nullWin.ok.x - r.bounds.x) <= 2 && Math.abs(r.nullWin.ok.y - r.bounds.y) <= 2)
+    check("Windows rect helper (shipped spawn + screenToDipRect(null)) answers twice and matches the window", ok(res.info.winRect.shipped), res.info.winRect.shipped)
   }
 }
 
