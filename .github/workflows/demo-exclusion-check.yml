@@ -1,0 +1,99 @@
+# Demo window capture exclusion check (Demo Engine PRD 1.0 gate G6, 2026-12-22): on a real Mac and a real Windows
+# machine, a window with the Demo Engine window's exact options and setContentProtection(true) must be missing from a
+# screen capture (Chromium screen capturer, getDisplayMedia, the OS screenshot tool) while the same window without
+# protection is present. With -f shipped=<version> it also confirms the app code SHIPPED in that release turns
+# protection on for the demo window. See bubble-check/demo-exclusion.cjs.
+#
+#   gh workflow run demo-exclusion-check.yml --repo m2cdev/qmo-desktop-releases [-f shipped=0.1.142] [-f mac=macos-15-intel]
+
+name: demo-exclusion-check
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "qmo-desktop ref (its Electron version is used)"
+        required: false
+        default: main
+      shipped:
+        description: "release version whose shipped app code is checked for the protection call (e.g. 0.1.142)"
+        required: false
+        default: ""
+      mac:
+        description: "Mac runner (macos-15 Apple silicon; macos-15-intel when busy)"
+        required: false
+        default: macos-15
+
+permissions:
+  contents: read
+
+jobs:
+  exclusion:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ["${{ inputs.mac || 'macos-15' }}", windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      CHECKDIR: ${{ github.workspace }}/check/bubble-check
+      RESULT: ${{ github.workspace }}/result-${{ matrix.os }}.json
+      SHOTS: ${{ github.workspace }}/shots
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: check
+      - uses: actions/checkout@v4
+        with:
+          repository: m2cdev/qmo-desktop
+          ref: ${{ inputs.ref || 'main' }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          path: app
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+        working-directory: app
+      - name: Shipped release turns protection on for the demo window
+        if: ${{ inputs.shipped }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ inputs.shipped }}
+        run: |
+          set -euo pipefail
+          D="$GITHUB_WORKSPACE/shipped"; mkdir -p "$D"; cd "$D"
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            A="Qmo-$V-mac-arm64.zip"; gh release download "v$V" --repo "$GITHUB_REPOSITORY" -p "$A"
+            unzip -q "$A" 'Qmo.app/Contents/Resources/*'; ASAR="$D/Qmo.app/Contents/Resources/app.asar"
+          else
+            A="Qmo-$V-win-x64-setup.exe"; gh release download "v$V" --repo "$GITHUB_REPOSITORY" -p "$A"
+            7z x -y -ow "$A" > /dev/null; PKG="$(find w -name 'app-64.7z' | head -1)"; 7z x -y -ow2 "$PKG" > /dev/null
+            ASAR="$D/w2/resources/app.asar"
+          fi
+          sha256sum "$A" 2>/dev/null | tee asset.sha256 || shasum -a 256 "$A" | tee asset.sha256
+          npx -y @electron/asar extract "$ASAR" "$D/app"
+          grep '"version"' "$D/app/package.json"
+          node -e '
+            const fs=require("fs"),p=require("path");const files=[];const walk=(d)=>{for(const f of fs.readdirSync(d)){const q=p.join(d,f);fs.statSync(q).isDirectory()?walk(q):/\.js$/.test(f)&&files.push(q)}};walk(process.argv[1]);
+            let hit=null;for(const f of files){const s=fs.readFileSync(f,"utf8");const i=s.indexOf("demo-coach");if(i<0)continue;const m=s.match(/setContentProtection\((true|!0)\)/g);if(m)hit={file:p.relative(process.argv[1],f),calls:m.length}}
+            const out={shippedHasProtection:!!hit,hit};console.log(JSON.stringify(out));fs.writeFileSync(process.env.GITHUB_WORKSPACE+"/shipped.json",JSON.stringify(out));if(!hit)process.exit(1)' "$D/app/out"
+      - name: Capture exclusion check
+        shell: bash
+        working-directory: app
+        run: npx electron "$CHECKDIR/demo-exclusion.cjs" 2>&1 | grep -v "ERROR:\|Fontconfig" || true
+      - name: Results
+        if: always()
+        shell: bash
+        run: node "$CHECKDIR/summary.cjs" "$RESULT" "${{ matrix.os }}" && (cat "$RESULT" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.stringify(JSON.parse(s).info)))')
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: demo-exclusion-check-${{ matrix.os }}
+          path: |
+            result-${{ matrix.os }}.json
+            shipped.json
+            shipped/asset.sha256
+            shots/
