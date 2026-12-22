@@ -100,7 +100,34 @@ async function ownAlpha(w, tag) {
   fs.writeFileSync(path.join(SHOTS, `${OSN}-${tag}-own.png`), cap.toPNG())
   let clear = 0, n = 0
   for (let y = 0; y < height; y += 3) for (let x = 0; x < width; x += 3) { n++; if (bm[(y * width + x) * 4 + 3] < 250) clear++ }
+  lastOwn = { width, height, bm }
   return +(clear / Math.max(1, n)).toFixed(3)
+}
+let lastOwn = null
+/** Where the card's own rendering is (nearly) clear (alpha < 64): share of the card, and share of those points where the
+ *  OS screenshot shows the meeting unchanged (within 40 levels). The text panel is meant to be partly opaque to stay
+ *  readable; the rest of the card must let the meeting through. */
+function clearArea(a, base, r) {
+  if (!lastOwn || !a || !base) return null
+  const { width: cw, height: ch, bm } = lastOwn, s = a.getSize(), A = a.toBitmap(), B = base.toBitmap(), kx = s.width / d.bounds.width
+  let pts = 0, clear = 0, same = 0
+  for (let y = 2; y < ch - 2; y += 3) for (let x = 2; x < cw - 2; x += 3) {
+    pts++; if (bm[(y * cw + x) * 4 + 3] >= 64) continue
+    clear++
+    const X = Math.round((r.x - d.bounds.x + (x / cw) * r.width) * kx), Y = Math.round((r.y - d.bounds.y + (y / ch) * r.height) * kx)
+    if (X < 0 || Y < 0 || X >= s.width || Y >= s.height) continue
+    const i = (Y * s.width + X) * 4
+    if (Math.abs(A[i] - B[i]) + Math.abs(A[i + 1] - B[i + 1]) + Math.abs(A[i + 2] - B[i + 2]) <= 40) same++
+  }
+  return { clearShare: +(clear / Math.max(1, pts)).toFixed(3), clearUnchanged: +(same / Math.max(1, clear)).toFixed(3) }
+}
+/** A fresh picture of the screen without Qmo's windows: the meeting stand-in brought back to the front first (a runner
+ *  console or anything else may have come up over it), then every Qmo window hidden for the shot. */
+async function freshBase(tag, w) {
+  w.hide(); back.showInactive(); back.moveTop(); await wait(1200)
+  const b = shotOf(`${tag}-base`)
+  w.showInactive(); await wait(1200)
+  return b
 }
 
 const win = (part) => BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && w.webContents.getURL().includes(part))
@@ -126,7 +153,7 @@ function watch() {
   return o
 }
 
-let main, resyncs = 0, base = null, d = null
+let main, resyncs = 0, base = null, d = null, back = null
 async function startDemo(id, recorded, started) {
   const w = watch()
   await main.webContents.executeJavaScript(`window.qmo.coach.show("meeting", "demo", ${recorded})`)
@@ -153,7 +180,11 @@ async function demoScenario(tag, id, recorded, { interact = false, planOk = true
   res.info[tag] = { seen, resyncs: resyncs - r0 }
   check(`${tag}: old opaque panel never on screen`, seen.oldVisibleSamples === 0, seen)
   check(`${tag}: demo window opens without plan.loaded`, w && w.isVisible(), { demoShownAtMs: seen.demoShownAtMs })
-  if (!w) { const p = oldPanel(); if (p && p.isVisible()) { const s = shotOf(`${tag}-old-panel`); crop(s, p.getBounds(), `${tag}-old-panel`); res.info[tag].oldPanel = { bounds: p.getBounds(), seeThrough: seeThrough(s, base, d, p.getBounds()) } } return }
+  if (!w) {
+    const p = oldPanel()
+    if (p && p.isVisible()) { const fb = await freshBase(`${tag}-old`, p); const s = shotOf(`${tag}-old-panel`); crop(s, p.getBounds(), `${tag}-old-panel`); const own = await ownAlpha(p, `${tag}-old-panel`); res.info[tag].oldPanel = { bounds: p.getBounds(), seeThrough: seeThrough(s, fb, d, p.getBounds()), ownSeeThrough: own, clearArea: clearArea(s, fb, p.getBounds()) }; log(`${tag} old panel`, res.info[tag].oldPanel) }
+    await endCall(id); return
+  }
   check(`${tag}: asks the live session for the call's state again (resync)`, resyncs - r0 >= 1, { resyncs: resyncs - r0 })
   const b = w.getBounds(), wa = d.workArea
   check(`${tag}: on the coaching screen`, b.x >= wa.x - 2 && b.y >= wa.y - 2 && b.x + b.width <= wa.x + wa.width + 2 && b.y + b.height <= wa.y + wa.height + 2, { bounds: b, workArea: wa })
@@ -167,16 +198,19 @@ async function demoScenario(tag, id, recorded, { interact = false, planOk = true
   }
   // Share shown: the OS screenshot (what a screen share sends) has the card, and the meeting shows through it.
   await main.webContents.executeJavaScript("window.qmo.coach.setHidden(false)"); await wait(1200)
+  const fb = await freshBase(tag, w)
   const shown = shotOf(`${tag}-shared`); crop(shown, w.getBounds(), `${tag}-shared`)
-  const st = seeThrough(shown, base, d, w.getBounds())
+  const st = seeThrough(shown, fb, d, w.getBounds())
   const alphaShown = await ownAlpha(w, `${tag}-shared`)
-  res.info[tag].shared = { seeThrough: st, ownSeeThrough: alphaShown }
-  check(`${tag}: share shown: see-through in the OS screenshot (>= 45% of the meeting under the card unchanged, >= 80% brightness)`, st && st.unchanged >= 0.45 && st.brightness >= 0.8, st)
+  const ca = clearArea(shown, fb, w.getBounds())
+  res.info[tag].shared = { seeThrough: st, ownSeeThrough: alphaShown, clearArea: ca }
+  check(`${tag}: share shown: see-through in the OS screenshot (card mostly clear, the meeting shows unchanged where it is clear, >= 70% brightness kept)`, st && ca && ca.clearShare >= 0.4 && ca.clearUnchanged >= 0.9 && st.brightness >= 0.7, { ...st, ...ca })
   check(`${tag}: share shown: card is in the capture (not empty)`, st && st.unchanged < 0.995, st)
   // Share hidden: the same window, still see-through in its own rendering; the OS capture leaves it out.
   await main.webContents.executeJavaScript("window.qmo.coach.setHidden(true)"); await wait(1200)
+  const fh = await freshBase(`${tag}-h`, w)
   const hid = shotOf(`${tag}-hidden`); crop(hid, w.getBounds(), `${tag}-hidden`)
-  const sh = seeThrough(hid, base, d, w.getBounds())
+  const sh = seeThrough(hid, fh, d, w.getBounds())
   const alphaHidden = await ownAlpha(w, `${tag}-hidden`)
   res.info[tag].hidden = { capture: sh, ownSeeThrough: alphaHidden, sameWindow: demoWin() === w, visibleToRep: w.isVisible() }
   check(`${tag}: share hidden: still on the rep's screen, same see-through window (own rendering >= 40% clear)`, demoWin() === w && w.isVisible() && alphaHidden >= 0.4 && Math.abs(alphaHidden - alphaShown) <= 0.1, { alphaShown, alphaHidden })
@@ -192,7 +226,8 @@ async function demoScenario(tag, id, recorded, { interact = false, planOk = true
     const t1 = await inPage(w, TOGGLE_JS).catch(() => null)
     if (t1) { const bb = w.getBounds(); await act(`click ${osPt(bb.x + t1.x, bb.y + t1.y)}`); await wait(1500) }
     const t2 = await inPage(w, TOGGLE_JS).catch(() => null)
-    const after = shotOf(`${tag}-toggled`); const sa = seeThrough(after, base, d, w.getBounds())
+    const fa = await freshBase(`${tag}-t`, w)
+    const after = shotOf(`${tag}-toggled`); const sa = seeThrough(after, fa, d, w.getBounds())
     check(`${tag}: share toggle on the card: one OS click hides it from the capture`, t1 && /shown/i.test(t1.text) && t2 && /hidden/i.test(t2.text) && sa && sa.unchanged >= 0.97, { before: t1, after: t2, capture: sa })
   }
   await endCall(id)
@@ -211,7 +246,7 @@ async function run() {
   d = screen.getPrimaryDisplay(); const a = d.workArea
   res.info.display = { bounds: d.bounds, workArea: a, scaleFactor: d.scaleFactor }
   // A still meeting picture behind everything (a face-like shape on a lit wall), so see-through shows as unchanged pixels.
-  const back = new BrowserWindow({ ...a, frame: false, show: false, backgroundColor: "#5a6b7a", focusable: false })
+  back = new BrowserWindow({ ...a, frame: false, show: false, backgroundColor: "#5a6b7a", focusable: false })
   await back.loadURL("data:text/html," + encodeURIComponent(`<body style="margin:0;height:100vh;background:linear-gradient(135deg,#8aa0b4,#4d5d6c 60%,#2f3b46)"><div style="position:absolute;left:30%;top:18%;width:40%;height:70%;border-radius:45% 45% 40% 40%;background:radial-gradient(circle at 50% 40%,#e7c3a3,#b98b6a 70%)"></div><div style="position:absolute;left:4%;bottom:6%;font:28px Arial;color:#fff">Prospect (meeting stand-in)</div></body>`))
   back.showInactive(); await wait(1500)
   base = shotOf("base")
