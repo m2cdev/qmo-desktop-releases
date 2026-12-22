@@ -1,0 +1,256 @@
+// Demo launch ROUTE check (test harness, not shipped; Youssef 2026-12-22 4:51 PM ET: "why is the old design back and not
+// see through??", 4:53 PM ET: no empty card at startup). Runs the REAL built Qmo Desktop main process (out/main/index.js,
+// the ref under test) on a real Mac and a real Windows machine and starts a demo meeting the way the extension to Desktop
+// route does (the main window calls window.qmo.coach.show("meeting", "demo", recorded), the same IPC session.ts sends
+// when the Chrome extension reports a meeting), then relays the live call's first message the way the main window's
+// live session does (window.qmo.coach.send). The app's pages come from a stand-in on 127.0.0.1: the REAL demo coach page
+// (the App's DemoCoachWindow, bundled from App main) and the REAL no-prep plan (skeletonPlan + chooseNoPrepOpening over
+// the Map2Close workspace's approved Qmo Deal cards). No token, no real call, nothing reaches a server.
+//
+// The race being checked: the call server can broadcast demo_engine.plan.loaded before Desktop subscribes, so Desktop
+// only gets call_started (demoEngine "on"). Scenarios:
+//   A  demo meeting, recorded, call_started demoEngine on, NO plan.loaded: old panel never visible, the demo window opens
+//      on the coaching screen with the opening card before anyone speaks, see-through in the OS screenshot, drag by the
+//      top bar, share toggle on the card both ways (OS capture follows), share hidden = same see-through window.
+//   B  same, not recorded (coach live only).
+//   C  same, the plan request fails (404): the window still opens, see-through, no old panel.
+//   D  v1 demo call (call_started without demoEngine): the old panel comes back after call_started (unchanged).
+//   E  cold dialer call: the old panel shows at once, no demo window (cold UI unchanged).
+//   F  demo meeting whose call never says: the old panel comes back on its own (bounded hold), never stuck hidden.
+// env: OUT, HARNESS (page.js, plan.json), RESULT, SHOTS, USERDATA, CMD
+const electron = require("electron")
+const { app, BrowserWindow, screen, nativeImage, webContents } = electron
+const fs = require("fs"), path = require("path"), os = require("os"), http = require("http"), cp = require("child_process")
+const { OUT, HARNESS, RESULT, SHOTS, USERDATA, CMD } = process.env
+const WIN = process.platform === "win32", OSN = process.platform
+fs.mkdirSync(SHOTS, { recursive: true }); fs.mkdirSync(USERDATA, { recursive: true })
+app.setPath("userData", USERDATA)
+fs.writeFileSync(path.join(USERDATA, "prefs.json"), JSON.stringify({ detectMode: "off", openAtLogin: false }))
+const res = { platform: OSN, arch: process.arch, electron: process.versions.electron, os: os.release(), checks: [], info: {}, log: [] }
+const check = (name, ok, d) => { res.checks.push({ name, ok: !!ok, d }); console.log(`${ok ? "PASS" : "FAIL"} ${name}`, d !== undefined ? JSON.stringify(d).slice(0, 400) : "") }
+const log = (...a) => { res.log.push(a.map((x) => (typeof x === "string" ? x : JSON.stringify(x))).join(" ")); console.log(...a) }
+const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+const save = () => fs.writeFileSync(RESULT, JSON.stringify(res, null, 1))
+
+// ---- The app's stand-in (sign-in as in stub.cjs, the old coach page, the demo coach page and its plan).
+const PORT = 4799
+const page = fs.readFileSync(path.join(HARNESS, "page.js"))
+const plan = fs.readFileSync(path.join(HARNESS, "plan.json"))
+const user = { id: "demo-user", email: "demo@qmo.test", name: "Demo Rep", companyId: "demo-co", companyName: "Demo workspace" }
+const oldCoach = `<!doctype html><html><head><meta charset=utf-8><style>body{margin:0;font-family:Arial,sans-serif;background:#0f1115;color:#eee}h1{font-size:13px;margin:14px 16px;text-transform:uppercase;color:#9aa}</style></head><body><h1>Live coach (old panel)</h1><p style="margin:16px">Listening. Cards appear as the conversation moves.</p></body></html>`
+const hits = []
+http.createServer((req, rsp) => {
+  const u = new URL(req.url, `http://127.0.0.1:${PORT}`)
+  hits.push(`${req.method} ${u.pathname}`)
+  const json = (o, s = 200) => { rsp.writeHead(s, { "content-type": "application/json" }); rsp.end(JSON.stringify(o)) }
+  if (u.pathname === "/oauth/desktop") {
+    const to = new URL(u.searchParams.get("redirect_uri"))
+    to.searchParams.set("code", "demo-code"); to.searchParams.set("state", u.searchParams.get("state"))
+    rsp.writeHead(302, { location: to.toString() }); return rsp.end()
+  }
+  if (u.pathname === "/api/desktop/token") return json({ access_token: "demo-access", expires_in: 3600, refresh_token: "demo-refresh", user })
+  if (u.pathname === "/api/me" || u.pathname === "/api/desktop/me") return json({ user })
+  if (u.pathname === "/desktop/coach") { rsp.writeHead(200, { "content-type": "text/html" }); return rsp.end(oldCoach) }
+  if (u.pathname === "/desktop/demo-coach") { rsp.writeHead(200, { "content-type": "text/html" }); return rsp.end(`<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;background:transparent;height:100%}#root{height:100%}</style></head><body><div id="root"></div><script src="/page.js"></script></body></html>`) }
+  if (u.pathname === "/page.js") { rsp.writeHead(200, { "content-type": "text/javascript" }); return rsp.end(page) }
+  const m = /^\/api\/demo-engine\/calls\/([^/]+)\/plan$/.exec(u.pathname)
+  if (m) { if (m[1] === "cs-route-np") return json({ error: "not_found" }, 404); rsp.writeHead(200, { "content-type": "application/json" }); return rsp.end(plan) }
+  if (u.pathname === "/api/demo-engine/prefs") return json({})
+  if (u.pathname.startsWith("/api/")) return json([])
+  rsp.writeHead(404); rsp.end("not found")
+}).listen(PORT, "127.0.0.1")
+electron.shell.openExternal = async (u) => { await fetch(u).catch(() => {}) }
+
+// ---- The workflow shell's input driver (CMD/NNN.cmd -> NNN.done), for the drag and the toggle click.
+let seq = 0
+async function act(line, ms = 30000) {
+  const id = path.join(CMD, String(++seq).padStart(3, "0"))
+  fs.writeFileSync(id + ".new", line); fs.renameSync(id + ".new", id + ".cmd")
+  for (let t = 0; t < ms; t += 100) { if (fs.existsSync(id + ".done")) { const o = fs.readFileSync(id + ".done", "utf8"); log(`os: ${line} -> ${o}`); return o } await wait(100) }
+  log(`os: ${line} (driver timeout)`); return null
+}
+const osPt = (x, y) => { const p = WIN ? screen.dipToScreenPoint({ x, y }) : { x, y }; return `${Math.round(p.x)} ${Math.round(p.y)}` }
+
+// ---- OS screenshots (macOS screencapture / Windows GDI: the same path screen sharing uses).
+function viaOs(file) {
+  if (OSN === "darwin") cp.execFileSync("screencapture", ["-x", "-m", file])
+  else if (WIN) cp.execFileSync("powershell", ["-NoProfile", "-Command",
+    `Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $i=New-Object System.Drawing.Bitmap $b.Width,$b.Height; $g=[System.Drawing.Graphics]::FromImage($i); $g.CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size); $i.Save('${file}')`])
+  return nativeImage.createFromPath(file)
+}
+function region(img, d, r) {
+  const s = img.getSize(), kx = s.width / d.bounds.width, ky = s.height / d.bounds.height
+  return { x: Math.max(0, Math.round((r.x - d.bounds.x) * kx)), y: Math.max(0, Math.round((r.y - d.bounds.y) * ky)), width: Math.round(r.width * kx), height: Math.round(r.height * ky) }
+}
+/** Inside r: share of pixels unchanged (within 40 levels) against the same screen without the window, and brightness kept. */
+function seeThrough(a, base, d, r) {
+  const s = a.getSize(); if (!s.width || s.width !== base.getSize().width) return null
+  const p = region(a, d, r), A = a.toBitmap(), B = base.toBitmap()
+  let same = 0, n = 0, la = 0, lb = 0
+  for (let y = p.y; y < Math.min(s.height, p.y + p.height); y += 2) for (let x = p.x; x < Math.min(s.width, p.x + p.width); x += 2) {
+    const i = (y * s.width + x) * 4
+    if (Math.abs(A[i] - B[i]) + Math.abs(A[i + 1] - B[i + 1]) + Math.abs(A[i + 2] - B[i + 2]) <= 40) same++
+    la += A[i] + A[i + 1] + A[i + 2]; lb += B[i] + B[i + 1] + B[i + 2]; n++
+  }
+  return { unchanged: +(same / Math.max(1, n)).toFixed(3), brightness: +(la / Math.max(1, lb)).toFixed(3) }
+}
+/** The window's own rendering: share of its pixels that are see-through (alpha < 250). */
+async function ownAlpha(w, tag) {
+  const cap = await w.webContents.capturePage(); const { width, height } = cap.getSize(), bm = cap.toBitmap()
+  fs.writeFileSync(path.join(SHOTS, `${OSN}-${tag}-own.png`), cap.toPNG())
+  let clear = 0, n = 0
+  for (let y = 0; y < height; y += 3) for (let x = 0; x < width; x += 3) { n++; if (bm[(y * width + x) * 4 + 3] < 250) clear++ }
+  return +(clear / Math.max(1, n)).toFixed(3)
+}
+
+const win = (part) => BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && w.webContents.getURL().includes(part))
+const oldPanel = () => win("coach.html")
+const demoWin = () => win("/desktop/demo-coach")
+const inPage = (w, js) => w.webContents.executeJavaScript(js, true)
+const BAR_JS = `(() => {
+  const bar = document.querySelector('[data-testid="de-drag-bar"]'); if (!bar) return null
+  const r = bar.getBoundingClientRect()
+  for (let x = r.left + 8; x < r.right - 8; x += 4) { const y = r.top + r.height / 2, el = document.elementFromPoint(x, y); if (el && !el.closest('button,input,a,[role="switch"],select,textarea')) return { x, y } }
+  return null })()`
+const TOGGLE_JS = `(() => { const t = document.querySelector('[data-testid="de-share-toggle"]'); if (!t) return null; const r = t.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, text: t.textContent.trim() } })()`
+
+// Every 50 ms from the Start call on: was the old opaque panel on screen, and when did the demo window show?
+function watch() {
+  const t0 = Date.now(), o = { oldVisibleMs: [], demoShownAt: null, stop: null }
+  const iv = setInterval(() => {
+    const p = oldPanel(), dw = demoWin()
+    if (p && p.isVisible()) o.oldVisibleMs.push(Date.now() - t0)
+    if (o.demoShownAt == null && dw && dw.isVisible()) o.demoShownAt = Date.now() - t0
+  }, 50)
+  o.stop = () => { clearInterval(iv); return { oldFirstVisibleMs: o.oldVisibleMs[0] ?? null, oldVisibleSamples: o.oldVisibleMs.length, demoShownAtMs: o.demoShownAt } }
+  return o
+}
+
+let main, resyncs = 0, base = null, d = null
+async function startDemo(id, recorded, started) {
+  const w = watch()
+  await main.webContents.executeJavaScript(`window.qmo.coach.show("meeting", "demo", ${recorded})`)
+  await wait(300) // the live session connects and the server answers with call_started
+  if (started) await main.webContents.executeJavaScript(`window.qmo.coach.send(${JSON.stringify(started)})`)
+  return w
+}
+async function endCall(id) {
+  await main.webContents.executeJavaScript(`window.qmo.coach.send(${JSON.stringify({ type: "call_ended", callSessionId: id })})`).catch(() => {})
+  await main.webContents.executeJavaScript("window.qmo.coach.hide()").catch(() => {})
+  for (let t = 0; t < 5000 && (demoWin() || (oldPanel() && oldPanel().isVisible())); t += 200) await wait(200)
+  await wait(800)
+}
+const shotOf = (tag) => viaOs(path.join(SHOTS, `${OSN}-${tag}.png`))
+const crop = (img, r, tag) => fs.writeFileSync(path.join(SHOTS, `${OSN}-${tag}-crop.png`), img.crop(region(img, d, { x: r.x - 30, y: r.y - 30, width: r.width + 60, height: r.height + 60 })).toPNG())
+
+async function demoScenario(tag, id, recorded, { interact = false, planOk = true } = {}) {
+  const r0 = resyncs
+  const wt = await startDemo(id, recorded, { type: "call_started", callSessionId: id, demoEngine: "on", coachMode: "demo" })
+  let w = null
+  for (let t = 0; t < 10000 && !(w && w.isVisible()); t += 100) { w = demoWin(); await wait(100) }
+  await wait(3000)
+  const seen = wt.stop()
+  res.info[tag] = { seen, resyncs: resyncs - r0 }
+  check(`${tag}: old opaque panel never on screen`, seen.oldVisibleSamples === 0, seen)
+  check(`${tag}: demo window opens without plan.loaded`, w && w.isVisible(), { demoShownAtMs: seen.demoShownAtMs })
+  if (!w) { const p = oldPanel(); if (p && p.isVisible()) { const s = shotOf(`${tag}-old-panel`); crop(s, p.getBounds(), `${tag}-old-panel`); res.info[tag].oldPanel = { bounds: p.getBounds(), seeThrough: seeThrough(s, base, d, p.getBounds()) } } return }
+  check(`${tag}: asks the live session for the call's state again (resync)`, resyncs - r0 >= 1, { resyncs: resyncs - r0 })
+  const b = w.getBounds(), wa = d.workArea
+  check(`${tag}: on the coaching screen`, b.x >= wa.x - 2 && b.y >= wa.y - 2 && b.x + b.width <= wa.x + wa.width + 2 && b.y + b.height <= wa.y + wa.height + 2, { bounds: b, workArea: wa })
+  const text = await inPage(w, "document.body.innerText").catch((e) => String(e))
+  res.info[tag].text = text.slice(0, 1200)
+  if (planOk) {
+    check(`${tag}: opening card shows before anyone speaks (approved library opener DL-OVR-62)`, /two parts/i.test(text) && /how your team would evaluate/i.test(text), text.slice(0, 300))
+    check(`${tag}: no blank listening-only card`, !/cards appear as (the )?conversation moves/i.test(text) || /two parts/i.test(text), null)
+  } else {
+    check(`${tag}: plan unavailable state renders (no crash)`, text.trim().length > 0, text.slice(0, 300))
+  }
+  // Share shown: the OS screenshot (what a screen share sends) has the card, and the meeting shows through it.
+  await main.webContents.executeJavaScript("window.qmo.coach.setHidden(false)"); await wait(1200)
+  const shown = shotOf(`${tag}-shared`); crop(shown, w.getBounds(), `${tag}-shared`)
+  const st = seeThrough(shown, base, d, w.getBounds())
+  const alphaShown = await ownAlpha(w, `${tag}-shared`)
+  res.info[tag].shared = { seeThrough: st, ownSeeThrough: alphaShown }
+  check(`${tag}: share shown: see-through in the OS screenshot (>= 45% of the meeting under the card unchanged, >= 80% brightness)`, st && st.unchanged >= 0.45 && st.brightness >= 0.8, st)
+  check(`${tag}: share shown: card is in the capture (not empty)`, st && st.unchanged < 0.995, st)
+  // Share hidden: the same window, still see-through in its own rendering; the OS capture leaves it out.
+  await main.webContents.executeJavaScript("window.qmo.coach.setHidden(true)"); await wait(1200)
+  const hid = shotOf(`${tag}-hidden`); crop(hid, w.getBounds(), `${tag}-hidden`)
+  const sh = seeThrough(hid, base, d, w.getBounds())
+  const alphaHidden = await ownAlpha(w, `${tag}-hidden`)
+  res.info[tag].hidden = { capture: sh, ownSeeThrough: alphaHidden, sameWindow: demoWin() === w, visibleToRep: w.isVisible() }
+  check(`${tag}: share hidden: still on the rep's screen, same see-through window (own rendering >= 40% clear)`, demoWin() === w && w.isVisible() && alphaHidden >= 0.4 && Math.abs(alphaHidden - alphaShown) <= 0.1, { alphaShown, alphaHidden })
+  check(`${tag}: share hidden: left out of the OS capture`, sh && sh.unchanged >= 0.97, sh)
+  await main.webContents.executeJavaScript("window.qmo.coach.setHidden(false)"); await wait(800)
+  if (interact) {
+    const bar = await inPage(w, BAR_JS).catch(() => null)
+    w.setBounds({ ...w.getBounds(), x: wa.x + Math.round(wa.width * 0.4), y: wa.y + 80 }); await wait(800)
+    const b0 = w.getBounds()
+    if (bar) { await act(`drag ${osPt(b0.x + bar.x, b0.y + bar.y)} ${osPt(b0.x + bar.x - 180, b0.y + bar.y + 120)}`); await wait(900) }
+    const b1 = w.getBounds()
+    check(`${tag}: OS mouse drag by the top bar moves the card`, bar && Math.abs(b1.x - b0.x + 180) <= 24 && Math.abs(b1.y - b0.y - 120) <= 24, { from: b0, to: b1, bar })
+    const t1 = await inPage(w, TOGGLE_JS).catch(() => null)
+    if (t1) { const bb = w.getBounds(); await act(`click ${osPt(bb.x + t1.x, bb.y + t1.y)}`); await wait(1500) }
+    const t2 = await inPage(w, TOGGLE_JS).catch(() => null)
+    const after = shotOf(`${tag}-toggled`); const sa = seeThrough(after, base, d, w.getBounds())
+    check(`${tag}: share toggle on the card: one OS click hides it from the capture`, t1 && /shown/i.test(t1.text) && t2 && /hidden/i.test(t2.text) && sa && sa.unchanged >= 0.97, { before: t1, after: t2, capture: sa })
+  }
+  await endCall(id)
+}
+
+async function run() {
+  main = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes("index.html"))
+  for (let t = 0; t < 20000 && !main; t += 250) { await wait(250); main = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes("index.html")) }
+  for (let t = 0; t < 20000 && main.webContents.isLoading(); t += 250) await wait(250)
+  main.hide()
+  const send = main.webContents.send.bind(main.webContents)
+  main.webContents.send = (ch, ...a) => { if (ch === "coach:resync") resyncs++; return send(ch, ...a) }
+  const u = await main.webContents.executeJavaScript("window.qmo.signIn()").catch((e) => String(e))
+  check("signed in through the stand-in (demo user, no token)", u && u.email === "demo@qmo.test", u && u.email)
+  await main.webContents.executeJavaScript("window.qmo.coach.setHidden(false)").catch(() => {})
+  d = screen.getPrimaryDisplay(); const a = d.workArea
+  res.info.display = { bounds: d.bounds, workArea: a, scaleFactor: d.scaleFactor }
+  // A still meeting picture behind everything (a face-like shape on a lit wall), so see-through shows as unchanged pixels.
+  const back = new BrowserWindow({ ...a, frame: false, show: false, backgroundColor: "#5a6b7a", focusable: false })
+  await back.loadURL("data:text/html," + encodeURIComponent(`<body style="margin:0;height:100vh;background:linear-gradient(135deg,#8aa0b4,#4d5d6c 60%,#2f3b46)"><div style="position:absolute;left:30%;top:18%;width:40%;height:70%;border-radius:45% 45% 40% 40%;background:radial-gradient(circle at 50% 40%,#e7c3a3,#b98b6a 70%)"></div><div style="position:absolute;left:4%;bottom:6%;font:28px Arial;color:#fff">Prospect (meeting stand-in)</div></body>`))
+  back.showInactive(); await wait(1500)
+  base = shotOf("base")
+
+  await demoScenario("A recorded", "cs-route-a", true, { interact: true })
+  await demoScenario("B coach only", "cs-route-b", false)
+  await demoScenario("C plan request fails", "cs-route-np", true, { planOk: false })
+
+  // D: a v1 demo call (the server did not run the Demo Engine): the old panel, as before.
+  {
+    const w = await startDemo("cs-route-v1", true, { type: "call_started", callSessionId: "cs-route-v1", coachMode: "demo" })
+    await wait(2500); const s = w.stop()
+    check("D v1 demo: old panel comes back after call_started (unchanged)", s.oldVisibleSamples > 0 && s.demoShownAtMs == null, s)
+    await endCall("cs-route-v1")
+  }
+  // E: a cold dialer call: old panel at once, no demo window.
+  {
+    const w = watch()
+    await main.webContents.executeJavaScript(`window.qmo.coach.show("dialer", "cold_call", true)`)
+    await wait(300); await main.webContents.executeJavaScript(`window.qmo.coach.send(${JSON.stringify({ type: "call_started", callSessionId: "cs-route-cold", coachMode: "cold_call" })})`)
+    await wait(2500); const s = w.stop()
+    check("E cold call: old cold panel shows at once, no demo window (cold UI unchanged)", s.oldFirstVisibleMs != null && s.oldFirstVisibleMs < 2000 && s.demoShownAtMs == null, s)
+    const p = oldPanel(); if (p) { const sh = shotOf("E-cold"); crop(sh, p.getBounds(), "E-cold") }
+    await endCall("cs-route-cold")
+  }
+  // F: a demo meeting whose call never says which coach runs it: the old panel comes back on its own.
+  {
+    const w = await startDemo("cs-route-silent", true, null)
+    await wait(7500); const s = w.stop()
+    check("F demo meeting, call silent: old panel comes back on its own (bounded hold, never stuck hidden)", s.oldFirstVisibleMs != null && s.oldFirstVisibleMs >= 3000 && s.oldFirstVisibleMs <= 7000, s)
+    await endCall("cs-route-silent")
+  }
+}
+
+app.whenReady().then(async () => {
+  const kill = setTimeout(() => { log("harness timeout"); save(); app.exit(0) }, 300000)
+  await wait(4000)
+  try { await run() } catch (e) { check("harness ran", false, String(e && e.stack || e)) }
+  res.info.hits = [...new Set(hits)]
+  clearTimeout(kill); save(); fs.writeFileSync(path.join(CMD, "stop"), "1"); app.exit(0)
+})
+require(path.join(OUT, "main/index.js"))
