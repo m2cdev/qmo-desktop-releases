@@ -19,6 +19,16 @@ const check = (name, ok, d) => { res.checks.push({ name, ok: !!ok, d }); console
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 const RED = "data:text/html,<body style='margin:0;background:%23ff0000;width:100vw;height:100vh'></body>"
 const GRAY = "data:text/html,<body style='margin:0;background:%23808080;width:100vw;height:100vh'></body>"
+// The app's own helper (src/main/capture-protection.ts at the checked-out ref), compiled here with the app's esbuild.
+function appHelper() {
+  const f = path.join(process.cwd(), "src/main/capture-protection.ts")
+  if (!fs.existsSync(f)) return null
+  const esbuild = require(require.resolve("esbuild", { paths: [process.cwd()] }))
+  const js = esbuild.transformSync(fs.readFileSync(f, "utf8"), { loader: "ts", format: "cjs" }).code
+  const m = { exports: {} }; new Function("module", "exports", "require", js)(m, m.exports, require); return m.exports.setCaptureProtection
+}
+const helper = appHelper()
+res.info.protectionCall = helper ? "app setCaptureProtection (src/main/capture-protection.ts)" : "w.setContentProtection(true) before show (as shipped up to 0.1.142)"
 const isRed = (p) => p && p.r > 190 && p.g < 70 && p.b < 70
 
 function demoLike(bounds, title, protect, opts = {}) {
@@ -28,7 +38,7 @@ function demoLike(bounds, title, protect, opts = {}) {
     skipTaskbar: true, fullscreenable: false, hasShadow: false, focusable: true, show: false,
     ...(process.platform === "darwin" ? { type: "panel" } : process.platform === "win32" ? { type: "toolbar" } : {}),
   })
-  if (protect && !opts.after) w.setContentProtection(true)
+  if (protect && !opts.after) (opts.useHelper && helper ? helper(w, true) : w.setContentProtection(true))
   w.setAlwaysOnTop(true, "screen-saver", 1)
   w.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
   if (process.platform === "darwin") w.setHiddenInMissionControl(true)
@@ -94,7 +104,7 @@ async function run() {
   const n = 5, gap = 8, W = Math.min(220, Math.floor((a.width - gap * (n + 1)) / n)), H = W, y = a.y + Math.round((a.height - H) / 2)
   const at = (i) => ({ x: a.x + gap + i * (W + gap), y, width: W, height: H })
   const ctrl = demoLike(at(0), "Qmo Demo coach (control)", false)
-  const prot = demoLike(at(1), "Qmo Demo coach (protected)", true)  // exactly the shipped demo window
+  const prot = demoLike(at(1), "Qmo Demo coach (protected)", true, { useHelper: true })  // the demo window as the ref builds it
   const variants = [
     ["transparent, protection set after show", demoLike(at(2), "v-after", true, { after: true }), true],
     ["opaque, protection set before show", demoLike(at(3), "v-opaque", true, { transparent: false }), false],
@@ -120,6 +130,14 @@ async function run() {
     check(`${name}: unprotected control window IS in the capture (red)`, isRed(c), c)
     check(`${name}: Demo coach window (content protection on) is NOT in the capture`, isRed(c) && !isRed(p), p)
     res.info[`variants-${name}`] = Object.fromEntries(variants.map(([k, w]) => [k, isRed(px(img, d, ...pc(w))) ? "CAPTURED" : "hidden"]))
+  }
+  prot.hide(); await wait(800); prot.showInactive(); await wait(1500)
+  res.info.affinityAfterHideShow = affinity(prot)
+  const again = await captureAll(probe, d, "after-hide-show")
+  for (const [name, img] of Object.entries(again)) {
+    if (!img) continue
+    const c = px(img, d, ...pc(ctrl)), p = px(img, d, ...pc(prot))
+    check(`${name}: still NOT in the capture after the window is hidden and shown again`, isRed(c) && !isRed(p), p)
   }
   prot.setContentProtection(false); await wait(1500)
   const off = await captureAll(probe, d, "protected-off")
