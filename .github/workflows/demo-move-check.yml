@@ -1,0 +1,107 @@
+# Demo card move + share toggle check (Youssef 2026-12-22: "why is the new demo card stuck on screen ... allow me to move
+# it and bring back the allow to show on screen share"): on a real Mac and a real Windows machine, the REAL Demo Engine
+# window module and preload (bundled from qmo-desktop) load the REAL demo coach page (bundled from the App) from a local
+# stand-in of the app; OS mouse input drags the card by its top bar and clicks the share toggle on the card, and OS
+# screenshots show whether the card is in the capture. Old build (before) vs the fix (after). See bubble-check/demo-move.cjs.
+#
+#   gh workflow run demo-move-check.yml --repo m2cdev/qmo-desktop-releases -f harness=<url of base64 tar.gz> [-f mac=macos-15-intel]
+#
+# The harness (before/ and after/ main + preload bundles, page-before.js, page-after.js, plan.json, winrect.cjs) is
+# fetched from the URL, not kept in this repo.
+
+name: demo-move-check
+
+on:
+  workflow_dispatch:
+    inputs:
+      harness:
+        description: "URL of the harness: base64 of a tar.gz"
+        required: true
+      ref:
+        description: "qmo-desktop ref (its Electron version is used)"
+        required: false
+        default: main
+      mac:
+        description: "Mac runner (macos-15 Apple silicon; macos-15-intel when busy)"
+        required: false
+        default: macos-15
+
+permissions:
+  contents: read
+
+jobs:
+  move:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ["${{ inputs.mac || 'macos-15' }}", windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      CHECKDIR: ${{ github.workspace }}/check/bubble-check
+      SHOTS: ${{ github.workspace }}/shots
+      HARNESS: ${{ github.workspace }}/harness
+      CMD: ${{ github.workspace }}/cmd
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: check
+      - uses: actions/checkout@v4
+        with:
+          repository: m2cdev/qmo-desktop
+          ref: ${{ inputs.ref || 'main' }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          path: app
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+        working-directory: app
+      - name: Input tool (Mac)
+        if: runner.os == 'macOS'
+        run: swiftc -O "$CHECKDIR/input.swift" -o "$RUNNER_TEMP/qmo-input"
+      - name: Fetch harness
+        shell: bash
+        env:
+          URL: ${{ inputs.harness }}
+        run: |
+          set -euo pipefail
+          mkdir -p harness; curl -fsSL "$URL" -o h.b64
+          node -e 'const fs=require("fs");fs.writeFileSync("h.tgz",Buffer.from(fs.readFileSync("h.b64","utf8"),"base64"))'
+          cd harness && tar xzf ../h.tgz && ls -laR | head -40
+      - name: Move check
+        shell: bash
+        working-directory: app
+        run: |
+          mkdir -p "$SHOTS" "$CMD"
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            bash "$CHECKDIR/driver-mac.sh" "$CMD" "$RUNNER_TEMP/qmo-input" &
+          else
+            powershell -NoProfile -ExecutionPolicy Bypass -File "$CHECKDIR/driver-win.ps1" -Cmd "$(cygpath -w "$CMD")" &
+          fi
+          sleep 2
+          for v in before after; do
+            VARIANT=$v RESULT="$GITHUB_WORKSPACE/result-${{ matrix.os }}-$v.json" npx electron "$CHECKDIR/demo-move.cjs" 2>&1 | tee "$SHOTS/harness-$v.log" | grep -v "ERROR:\|Fontconfig" || true
+          done
+          touch "$CMD/stop"; sleep 1
+          cp "$CMD/driver.log" "$SHOTS/driver.log" 2>/dev/null || true
+      - name: Results
+        if: always()
+        shell: bash
+        run: |
+          rc=0
+          for v in before after; do
+            node "$CHECKDIR/summary.cjs" "result-${{ matrix.os }}-$v.json" "${{ matrix.os }} $v" || rc=1
+            node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log(JSON.stringify(r.info))' "result-${{ matrix.os }}-$v.json" || true
+          done
+          exit $rc
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: demo-move-check-${{ matrix.os }}
+          retention-days: 3
+          path: |
+            result-*.json
+            shots/
