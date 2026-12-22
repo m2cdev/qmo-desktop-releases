@@ -62,7 +62,10 @@ jobs:
           URL: ${{ inputs.harness }}
         run: |
           set -euo pipefail
-          mkdir -p "$HARNESS"; curl -fsSL "$URL" -o h.b64; base64 -d h.b64 > h.tgz; tar xzf h.tgz -C "$HARNESS"; ls -la "$HARNESS"
+          # node decodes (macOS and Windows base64 flags differ); relative paths for Git Bash tar on Windows
+          mkdir -p harness; curl -fsSL "$URL" -o h.b64
+          node -e 'const fs=require("fs");fs.writeFileSync("h.tgz",Buffer.from(fs.readFileSync("h.b64","utf8"),"base64"))'
+          cd harness && tar xzf ../h.tgz && ls -la
       - name: Look check
         shell: bash
         working-directory: app
