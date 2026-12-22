@@ -33,6 +33,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
+      # The app's own test compares the built mixer with its sources byte for byte, so keep the files as committed
+      # (Windows checkouts turn line endings into CRLF otherwise).
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with:
           path: check
