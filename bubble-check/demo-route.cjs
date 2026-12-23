@@ -36,6 +36,7 @@ const save = () => fs.writeFileSync(RESULT, JSON.stringify(res, null, 1))
 const PORT = 4799
 const page = fs.readFileSync(path.join(HARNESS, "page.js"))
 const plan = fs.readFileSync(path.join(HARNESS, "plan.json"))
+const OPENER = (() => { try { const j = JSON.parse(plan); const p = j.data?.plan ?? j.plan ?? j; return String(p.segments[0].lines[0].text).split(/(?<=[.?!])\s/)[0] } catch { return "\u0000" } })()
 const user = { id: "demo-user", email: "demo@qmo.test", name: "Demo Rep", companyId: "demo-co", companyName: "Demo workspace" }
 const oldCoach = `<!doctype html><html><head><meta charset=utf-8><style>body{margin:0;font-family:Arial,sans-serif;background:#0f1115;color:#eee}h1{font-size:13px;margin:14px 16px;text-transform:uppercase;color:#9aa}</style></head><body><h1>Live coach (old panel)</h1><p style="margin:16px">Listening. Cards appear as the conversation moves.</p></body></html>`
 const hits = []
@@ -191,8 +192,9 @@ async function demoScenario(tag, id, recorded, { interact = false, planOk = true
   const text = await inPage(w, "document.body.innerText").catch((e) => String(e))
   res.info[tag].text = text.slice(0, 1200)
   if (planOk) {
-    check(`${tag}: opening card shows before anyone speaks (approved library opener DL-OVR-62)`, /two parts/i.test(text) && /how your team would evaluate/i.test(text), text.slice(0, 300))
-    check(`${tag}: no blank listening-only card`, !/cards appear as (the )?conversation moves/i.test(text) || /two parts/i.test(text), null)
+    // Dec 23: the opener is whatever the harness plan's first line is (a team greeting card comes first when approved, App #2207).
+    check(`${tag}: opening card shows before anyone speaks (the plan's first approved opener line)`, text.includes(OPENER), { opener: OPENER, text: text.slice(0, 300) })
+    check(`${tag}: no blank listening-only card`, !/cards appear as (the )?conversation moves/i.test(text) || text.includes(OPENER), null)
   } else {
     check(`${tag}: plan unavailable state renders (no crash)`, text.trim().length > 0, text.slice(0, 300))
   }
@@ -207,7 +209,10 @@ async function demoScenario(tag, id, recorded, { interact = false, planOk = true
   // Revised Dec 22 after run 51190148382: the first bar (40% of the card fully clear) counted the readable text plate as
   // blocking; it is tinted, not opaque. Measured now: share of the card that lets the meeting through at all (alpha < 250),
   // the meeting unchanged where the card draws nothing, and brightness kept. The old panel measures 6% / n.a. / 44-62%.
-  check(`${tag}: share shown: see-through in the OS screenshot (>= 75% of the card lets the meeting through, meeting unchanged >= 85% where the card draws nothing, >= 70% brightness kept)`, st && ca && alphaShown >= 0.75 && ca.clearUnchanged >= 0.85 && st.brightness >= 0.7, { ...st, ...ca, ownSeeThrough: alphaShown })
+  // Dec 23: App #2212 (Youssef Dec 22 6:36 PM "invisible, hard to read") made the default a solid Qmo panel at 0.9, so the
+  // Dec 22 see-through bar no longer applies. Checked now: with share shown the card IS in the OS capture (the meeting under
+  // it changes), and it is a readable panel (brightness behind the text well under the meeting's), the meeting around it untouched.
+  check(`${tag}: share shown: the card is in the OS screenshot as a readable panel (meeting under it changed, darkened to <= 60%, untouched where the card draws nothing)`, st && ca && st.unchanged <= 0.5 && st.brightness <= 0.6 && ca.clearUnchanged >= 0.85, { ...st, ...ca, ownSeeThrough: alphaShown })
   check(`${tag}: share shown: card is in the capture (not empty)`, st && st.unchanged < 0.995, st)
   // Share hidden: the same window, still see-through in its own rendering; the OS capture leaves it out.
   await main.webContents.executeJavaScript("window.qmo.coach.setHidden(true)"); await wait(1200)
