@@ -205,6 +205,12 @@ async function twoWindows() {
   check("the two windows do not overlap", cb.x >= tb.x + tb.width || cb.y >= tb.y + tb.height || tb.x >= cb.x + cb.width || tb.y >= cb.y + cb.height, { cb, tb })
   check("neither window steals focus from the meeting (not focused)", !card.isFocused() && !track.isFocused(), { card: card.isFocused(), track: track.isFocused() })
   // Content: the card shows only what to say, the track window has Track and Prep and the transcript.
+  const MSGS = [
+    { type: "demo_engine.branch.show", branchId: "b1", label: "Pricing", eventType: "objection", cards: [{ title: "Price", lines: [{ id: "l1", text: "Totally fair. Most teams we work with start by replacing two tools, so the net cost is usually lower than what you pay today. Want me to walk through that math with your numbers?", emphasis: null }, { id: "l2", text: "And if it does not pay for itself in the first quarter, you can leave.", emphasis: null }] }], resumeLineId: null, tier: 1, sources: [], confidence: 0.9 },
+    { type: "demo_engine.ledger.update", strip: {}, entries: [{ key: "k1", group: "pain", field: "pain", value: "Reps spend hours logging calls by hand", quote: "we log everything manually", speaker: "prospect", tStart: 1, confidence: 0.9 }, { key: "k2", group: "pain", field: "impact", value: "Forecast is always wrong", quote: null, speaker: "prospect", tStart: 2, confidence: 0.9 }] },
+  ]
+  for (const m of MSGS) await main.webContents.executeJavaScript(`window.qmo.coach.send(${JSON.stringify({ callSessionId: id, ...m })})`).catch(() => {})
+  await wait(2000)
   const fc = await inPage(card, FIT_JS), ft = await inPage(track, FIT_JS)
   res.info.content = { card: fc, track: ft }
   check("card window: read-aloud text only (no Track or Prep tabs, no prep, no transcript, no 1 of N counter, no say now or paste)", !fc.tabs.length && !fc.has.prep && !fc.has.transcript && !/\b\d+ of \d+\b/.test(fc.text) && !/say now|don't forget|paste/i.test(fc.text), { tabs: fc.tabs, has: fc.has, text: fc.text.slice(0, 200) })
