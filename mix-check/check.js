@@ -2,7 +2,10 @@
 // under the app's exact security policy. Results go in the title: RESULT <json>.
 const SR = 48000, N = SR * 8
 let seed = 7
-const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff) * 2 - 1
+// Math.imul keeps the multiply exact. A plain float multiply loses the low bits, so the old generator repeated every 10,466
+// samples (218 ms): the headphones "rep" was then the meeting 286 ms later (correlation 0.55), a speaker copy by
+// construction, which a mixer that checks for real copies rightly cancels.
+const rnd = () => ((seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) / 0x7fffffff) * 2 - 1
 function choppy(rate, level) { // noise in bursts, `rate` bursts a second, silent between
   const x = new Float32Array(N); let lp = 0
   for (let i = 0; i < N; i++) { lp = 0.9 * lp + 0.1 * rnd(); x[i] = Math.sin((2 * Math.PI * rate * i) / SR) > -0.2 ? lp * level : 0 }
