@@ -17,6 +17,10 @@ on:
       harness:
         description: "URL of the harness (page.js, plan.json): base64 of a tar.gz"
         required: true
+      shipped:
+        description: "release version (e.g. 0.1.150): run that SHIPPED package's app code instead of a source build (ref only picks Electron)"
+        required: false
+        default: ""
       mac:
         description: "Mac runner"
         required: false
@@ -32,7 +36,7 @@ jobs:
       matrix:
         os: ["${{ inputs.mac || 'macos-15-intel' }}", windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 40
     env:
       OUT: ${{ github.workspace }}/app/out
       CHECKDIR: ${{ github.workspace }}/check/bubble-check
@@ -61,7 +65,29 @@ jobs:
       - run: npm ci
         working-directory: app
       - run: npx electron-vite build
+        if: ${{ !inputs.shipped }}
         working-directory: app
+      - name: Shipped package (the release's own app.asar)
+        if: ${{ inputs.shipped }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ inputs.shipped }}
+        run: |
+          set -euo pipefail
+          D="$GITHUB_WORKSPACE/shipped"; mkdir -p "$D"; cd "$D"
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            A="Qmo-$V-mac-$( [ "$(uname -m)" = arm64 ] && echo arm64 || echo x64 ).zip"; gh release download "v$V" --repo "$GITHUB_REPOSITORY" -p "$A"
+            unzip -q "$A" 'Qmo.app/Contents/Resources/*'; ASAR="$D/Qmo.app/Contents/Resources/app.asar"
+          else
+            A="Qmo-$V-win-x64-setup.exe"; gh release download "v$V" --repo "$GITHUB_REPOSITORY" -p "$A"
+            7z x -y -ow "$A" > /dev/null; PKG="$(find w -name 'app-64.7z' | head -1)"; 7z x -y -ow2 "$PKG" > /dev/null
+            ASAR="$D/w2/resources/app.asar"
+          fi
+          (sha256sum "$A" 2>/dev/null || shasum -a 256 "$A") | tee "$D/asset.sha256"
+          npx -y @electron/asar extract "$ASAR" "$D/app"
+          node -e 'const p=require(process.argv[1]+"/package.json");console.log("shipped app version",p.version);if(p.version!==process.env.V)process.exit(1)' "$D/app"
+          echo "OUT=$D/app/out" >> "$GITHUB_ENV"
       - name: Input tool (Mac)
         if: runner.os == 'macOS'
         run: swiftc -O "$CHECKDIR/input.swift" -o "$RUNNER_TEMP/qmo-input"
@@ -103,3 +129,4 @@ jobs:
           path: |
             result-${{ matrix.os }}.json
             shots/
+            shipped/asset.sha256

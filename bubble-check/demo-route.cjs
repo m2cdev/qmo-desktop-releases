@@ -171,7 +171,93 @@ async function endCall(id) {
 const shotOf = (tag) => viaOs(path.join(SHOTS, `${OSN}-${tag}.png`))
 const crop = (img, r, tag) => fs.writeFileSync(path.join(SHOTS, `${OSN}-${tag}-crop.png`), img.crop(region(img, d, { x: r.x - 30, y: r.y - 30, width: r.width + 60, height: r.height + 60 })).toPNG())
 
-async function demoScenario(tag, id, recorded, { interact = false, planOk = true } = {}) {
+
+// ---- Dec 23 (Youssef 6:10 AM "i was always talking about desktop app"): readability of the card in the three states a rep
+// sees on a demo (no-prep startup, live guidance, the whole walkthrough), measured in the OS screenshot of the real window.
+const SEG = (() => { try { const j = JSON.parse(plan); return (j.data?.plan ?? j.plan ?? j).segments || [] } catch { return [] } })()
+const lin = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4) }
+const lum = (r, g, b) => 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+const ratio = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+function pixels(img, r) {
+  const s = img.getSize(), p = region(img, d, r), B = img.toBitmap(), out = []
+  for (let y = p.y; y < Math.min(s.height, p.y + p.height); y++) for (let x = p.x; x < Math.min(s.width, p.x + p.width); x++) { const i = (y * s.width + x) * 4; out.push([B[i + 2], B[i + 1], B[i]]) }
+  return out
+}
+function textContrast(P) {
+  const L = P.map(([r, g, b]) => lum(r, g, b)).sort((a, b) => a - b)
+  const bins = new Array(50).fill(0); for (const l of L) bins[Math.min(49, Math.floor(l * 50))]++
+  const bg = (bins.indexOf(Math.max(...bins)) + 0.5) / 50, darkBg = bg < 0.5
+  const text = darkBg ? L[Math.floor(L.length * 0.99)] : L[Math.floor(L.length * 0.01)]
+  return { bgLum: +bg.toFixed(3), textLum: +text.toFixed(3), ratio: +ratio(bg, text).toFixed(2), darkBg }
+}
+const isYellow = ([r, g, b]) => r > 220 && g > 170 && g < 230 && b < 90
+/** The card's panel in screen coordinates: the drag bar's nearest ancestor that paints a background. */
+const PANEL_JS = `(() => { let el = document.querySelector('[data-testid="de-drag-bar"]'); while (el && el !== document.body) { const bg = getComputedStyle(el).backgroundColor; if (bg && !/rgba\\(0, 0, 0, 0\\)|transparent/.test(bg)) { const r = el.getBoundingClientRect(); return { x: r.left, y: r.top, width: r.width, height: r.height, bg } } el = el.parentElement } return null })()`
+const FOCUS_JS = `(() => { const f = document.querySelector('[data-testid="de-focus"]'); if (!f) return null; const r = f.getBoundingClientRect(); return { x: r.left, y: r.top, width: r.width, height: r.height } })()`
+const btnJs = (label) => `(() => { const b = [...document.querySelectorAll('button')].find((e) => e.getAttribute('aria-label') === ${JSON.stringify(label)} || e.textContent.trim() === ${JSON.stringify(label)}); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, text: b.textContent.trim() } })()`
+async function measure(w, tag, shot) {
+  const wb = w.getBounds(), panel = await inPage(w, PANEL_JS).catch(() => null), focus = await inPage(w, FOCUS_JS).catch(() => null)
+  const at = (r, k = 4) => r && { x: wb.x + r.x + k, y: wb.y + r.y + k, width: Math.max(1, r.width - 2 * k), height: Math.max(1, r.height - 2 * k) }
+  const P = panel ? pixels(shot, at(panel)) : [], F = focus ? pixels(shot, at(focus)) : []
+  const out = { panel, panelContrast: P.length ? textContrast(P) : null, focusContrast: F.length ? textContrast(F) : null, yellowQ: P.filter(isYellow).length }
+  if (panel) crop(shot, at(panel, 0), `${tag}-panel`)
+  res.info.states = res.info.states || {}; res.info.states[tag] = out; log(`state ${tag}`, out)
+  return out
+}
+async function onBackdrop(html, fn) {
+  await back.loadURL("data:text/html," + encodeURIComponent(html)); back.showInactive(); back.moveTop(); await wait(1000)
+  try { return await fn() } finally { await back.loadURL("data:text/html," + encodeURIComponent(MEETING)); await wait(600) }
+}
+const BACKDROPS = {
+  stripes: `<body style="margin:0;height:100vh;background:repeating-linear-gradient(45deg,#000 0 6px,#fff 6px 12px)"></body>`,
+  light: `<body style="margin:0;height:100vh;background:#f5f5f2"><div style="margin:12%;height:60%;background:#ffffff;border:1px solid #ddd;font:22px Arial;color:#222;padding:20px">Slide: Quarterly review, light theme</div></body>`,
+  dark: `<body style="margin:0;height:100vh;background:#0b0d10"></body>`,
+}
+const MEETING = `<body style="margin:0;height:100vh;background:linear-gradient(135deg,#8aa0b4,#4d5d6c 60%,#2f3b46)"><div style="position:absolute;left:30%;top:18%;width:40%;height:70%;border-radius:45% 45% 40% 40%;background:radial-gradient(circle at 50% 40%,#e7c3a3,#b98b6a 70%)"></div><div style="position:absolute;left:4%;bottom:6%;font:28px Arial;color:#fff">Prospect (meeting stand-in)</div></body>`
+const readable = (m) => m && m.panelContrast && m.panelContrast.ratio >= 4.5 && (!m.focusContrast || m.focusContrast.ratio >= 4.5)
+async function cardStates(tag, id, w) {
+  const send = (o) => main.webContents.executeJavaScript(`window.qmo.coach.send(${JSON.stringify({ callSessionId: id, ...o })})`)
+  // 1. No-prep startup (nothing said yet): the opener card.
+  let s = shotOf(`${tag}-state-startup`); const m0 = await measure(w, "startup", s)
+  check(`${tag}: no-prep startup: text readable (>= 4.5:1 panel and Say next card) and the yellow Q mark on screen`, readable(m0) && m0.yellowQ >= 20, m0)
+  // 2. Live guidance: the walk moves to step 3, a must-do chip and a branch card (prospect asked a question) show.
+  if (SEG.length >= 3) {
+    const sg = SEG[2], covered = [...SEG[0].lines, ...SEG[1].lines].map((l) => l.id)
+    await send({ type: "demo_engine.position.update", segmentId: sg.id, lineId: sg.lines[0].id, segmentIndex: 2, segmentCount: SEG.length, progress: 0.3, covered, skipped: [], source: "tracker" })
+    await send({ type: "demo_engine.must_do.update", chips: [{ id: "c1", text: "Confirm who signs off", rubricRef: "CLOSER: Request", kind: "must_do" }], insertedLine: null, at: Date.now() })
+    await wait(1500)
+    let t = await inPage(w, "document.body.innerText").catch(() => "")
+    const lead = String(sg.lines[0].text).slice(0, 40)
+    check(`${tag}: live guidance: the card follows the walk to step 3 (its first line and Step 3 of ${SEG.length}) with the must-do chip`, t.includes(lead) && t.includes(`3/${SEG.length}`) || (t.includes(lead) && t.includes("Confirm who signs off")), { lead, text: t.slice(0, 400) })
+    s = shotOf(`${tag}-state-guidance`); const m1 = await measure(w, "guidance", s)
+    check(`${tag}: live guidance: text readable (>= 4.5:1) over the meeting`, readable(m1), m1)
+    await send({ type: "demo_engine.branch.show", branchId: "b-h1", label: "Pricing question", eventType: "question", cards: [{ title: "Answer", lines: [{ text: "Pricing is per seat; let me show the workflow first, then walk the numbers with you.", sources: [] }] }, { title: "Ask back", lines: [{ text: "Who else would weigh in on cost?", sources: [], kind: "ask" }] }], resumeLineId: sg.lines[1] ? sg.lines[1].id : null, tier: 1, sources: [], confidence: 0.9 })
+    await wait(1500)
+    t = await inPage(w, "document.body.innerText").catch(() => "")
+    check(`${tag}: live guidance: a prospect question shows its answer card`, /Pricing is per seat/.test(t), t.slice(0, 400))
+    s = shotOf(`${tag}-state-branch`); const m2 = await measure(w, "branch", s)
+    check(`${tag}: live guidance (answer card): text readable (>= 4.5:1) over the meeting`, readable(m2), m2)
+    for (const [k, html] of Object.entries(BACKDROPS)) {
+      const m = await onBackdrop(html, async () => { await wait(600); return measure(w, `branch-${k}`, shotOf(`${tag}-state-branch-${k}`)) })
+      check(`${tag}: live guidance over a ${k} backdrop: text readable (>= 4.5:1)`, readable(m), m)
+    }
+    await send({ type: "demo_engine.branch.clear", branchId: "b-h1", reason: "addressed" }); await wait(800)
+  }
+  // 3. Open detail: the Walkthrough button (one OS click) shows the whole walkthrough, then back.
+  const b1 = await inPage(w, btnJs("Show the whole walkthrough")).catch(() => null)
+  if (b1) { const bb = w.getBounds(); await act(`click ${osPt(bb.x + b1.x, bb.y + b1.y)}`); await wait(1500) }
+  const t3 = await inPage(w, "document.body.innerText").catch(() => "")
+  const titles = SEG.filter((g) => t3.includes(g.title)).length
+  check(`${tag}: open detail: one OS click on Walkthrough shows the whole walkthrough (step titles on the card)`, b1 && titles >= Math.min(3, SEG.length), { button: b1, titlesShown: titles, of: SEG.length, text: t3.slice(0, 500) })
+  s = shotOf(`${tag}-state-walkthrough`); const m3 = await measure(w, "walkthrough", s)
+  check(`${tag}: open detail: text readable (>= 4.5:1) over the meeting`, readable(m3), m3)
+  const b2 = await inPage(w, btnJs("Back to say next")).catch(() => null)
+  if (b2) { const bb = w.getBounds(); await act(`click ${osPt(bb.x + b2.x, bb.y + b2.y)}`); await wait(1200) }
+  const b3 = await inPage(w, btnJs("Show the whole walkthrough")).catch(() => null)
+  check(`${tag}: open detail: one OS click on Say next goes back`, b2 && b3, { back: b2, again: b3 })
+}
+
+async function demoScenario(tag, id, recorded, { interact = false, planOk = true, states = false } = {}) {
   const r0 = resyncs
   const wt = await startDemo(id, recorded, { type: "call_started", callSessionId: id, demoEngine: "on", coachMode: "demo" })
   let w = null
@@ -224,6 +310,7 @@ async function demoScenario(tag, id, recorded, { interact = false, planOk = true
   check(`${tag}: share hidden: still on the rep's screen, same see-through window (own rendering >= 40% clear)`, demoWin() === w && w.isVisible() && alphaHidden >= 0.4 && Math.abs(alphaHidden - alphaShown) <= 0.1, { alphaShown, alphaHidden })
   check(`${tag}: share hidden: left out of the OS capture`, sh && sh.unchanged >= 0.97, sh)
   await main.webContents.executeJavaScript("window.qmo.coach.setHidden(false)"); await wait(800)
+  if (states) { await freshBase(`${tag}-s`, w); await cardStates(tag, id, w) }
   if (interact) {
     const bar = await inPage(w, BAR_JS).catch(() => null)
     w.setBounds({ ...w.getBounds(), x: wa.x + Math.round(wa.width * 0.4), y: wa.y + 80 }); await wait(800)
@@ -259,7 +346,7 @@ async function run() {
   back.showInactive(); await wait(1500)
   base = shotOf("base")
 
-  await demoScenario("A recorded", "cs-route-a", true, { interact: true })
+  await demoScenario("A recorded", "cs-route-a", true, { interact: true, states: true })
   await demoScenario("B coach only", "cs-route-b", false)
   await demoScenario("C plan request fails", "cs-route-np", true, { planOk: false })
 
@@ -290,10 +377,11 @@ async function run() {
 }
 
 app.whenReady().then(async () => {
-  const kill = setTimeout(() => { log("harness timeout"); save(); app.exit(0) }, 300000)
+  const kill = setTimeout(() => { log("harness timeout"); save(); app.exit(0) }, 480000)
   await wait(4000)
   try { await run() } catch (e) { check("harness ran", false, String(e && e.stack || e)) }
   res.info.hits = [...new Set(hits)]
   clearTimeout(kill); save(); fs.writeFileSync(path.join(CMD, "stop"), "1"); app.exit(0)
 })
+try { res.info.app = JSON.parse(fs.readFileSync(path.join(OUT, "..", "package.json"), "utf8")).version } catch {}
 require(path.join(OUT, "main/index.js"))
