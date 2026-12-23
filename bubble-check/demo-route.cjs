@@ -271,7 +271,9 @@ async function cardStates(tag, id, w) {
   const t3 = await inPage(w, "document.body.innerText").catch(() => "")
   check(`${tag}: no call navigation on the card (only share, settings, the sidebar's Track/Prep views and the transcript collapse; no Walkthrough, Up next, Next or Back)`, Array.isArray(ctl) && nav.length === 0 && !/walkthrough|up next|then back to|back to say/i.test(t3), { controls: ctl, text: t3.slice(0, 300) })
   // Sidebar and top card are independent (Youssef Dec 23 "left sidebar and top card should not be connected"), and the
-  // transcript collapses. DOM clicks only (no OS click), after the no-click bar above was measured.
+  // transcript collapses. DOM clicks only (no OS click), after the no-click bar above was measured. A library card is on
+  // screen first so there is a line to say to measure.
+  await send(libCard("DL-LBL-40", "Label", "Who signs off", "Sounds like it is you and your VP of sales. What does he need to see before he says yes?")); await wait(1000)
   const lay = await inPage(w, `(() => { const r = (id) => { const e = document.querySelector('[data-testid="' + id + '"]'); if (!e) return null; const b = e.getBoundingClientRect(); return { left: Math.round(b.left), right: Math.round(b.right), top: Math.round(b.top), bottom: Math.round(b.bottom) } }; const say = document.querySelector('[data-testid="de-say"]'), side = document.querySelector('[data-testid="de-checklist"]'); return { say: r("de-say"), checklist: r("de-checklist"), transcript: r("de-transcript"), sayInSide: !!(say && side && side.contains(say)) } })()`).catch(() => null)
   check(`${tag}: left sidebar and top card are separate elements (the line to say is not inside the sidebar)`, lay && lay.say && !lay.sayInSide, lay)
   const tOpen = await inPage(w, `document.querySelector('[data-testid="de-transcript"]')?.getAttribute('data-open')`).catch(() => null)
