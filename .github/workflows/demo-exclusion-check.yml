@@ -89,11 +89,16 @@ jobs:
         shell: bash
         run: |
           set -x
+          APP="/Applications/Google Chrome.app"
+          codesign -dr - "$APP" 2>&1 | sed -n 's/^designated => //p' > req.txt; cat req.txt
+          csreq -r req.txt -b req.bin && HEX=$(xxd -p req.bin | tr -d '\n')
           for DB in "/Library/Application Support/com.apple.TCC/TCC.db" "$HOME/Library/Application Support/com.apple.TCC/TCC.db"; do
-            sudo sqlite3 "$DB" "PRAGMA table_info(access);" | cut -d'|' -f2 | tr '\n' ' '; echo
-            sudo sqlite3 "$DB" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, flags, last_modified) VALUES ('kTCCServiceScreenCapture', 'com.google.Chrome', 0, 2, 3, 1, 0, CAST(strftime('%s','now') AS INTEGER));" || true
-            sudo sqlite3 "$DB" "select client, auth_value from access where service='kTCCServiceScreenCapture';" || true
+            for C in com.google.Chrome com.google.Chrome.helper com.google.Chrome.helper.plugin com.google.Chrome.helper.renderer; do
+              sudo sqlite3 "$DB" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, flags, last_modified) VALUES ('kTCCServiceScreenCapture', '$C', 0, 2, 3, 1, X'$HEX', 0, CAST(strftime('%s','now') AS INTEGER));" || true
+            done
+            sudo sqlite3 "$DB" "select client, auth_value, length(csreq) from access where service='kTCCServiceScreenCapture';" || true
           done
+          sudo killall tccd || true; killall tccd || true; sleep 2
           /Applications/Google\ Chrome.app/Contents/MacOS/Google\ Chrome --version || true
       - name: Capture exclusion check
         shell: bash

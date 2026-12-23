@@ -103,9 +103,9 @@ async function viaChrome(tag) {
   })
   await new Promise((r) => srv.listen(0, "127.0.0.1", r))
   const prof = fs.mkdtempSync(path.join(os.tmpdir(), "qmo-chrome-"))
-  const ch = cp.spawn(CHROME, [`--user-data-dir=${prof}`, "--no-first-run", "--no-default-browser-check", "--disable-features=Translate",
+  const ch = cp.spawn(CHROME, [`--user-data-dir=${prof}`, "--no-first-run", "--no-default-browser-check", "--disable-features=Translate,UseSCContentSharingPicker", "--enable-logging=stderr", "--v=0",
     "--auto-select-desktop-capture-source=Entire screen", "--use-fake-ui-for-media-stream", "--window-position=0,0", "--window-size=420,160",
-    `--app=http://127.0.0.1:${srv.address().port}/`], { stdio: "ignore" })
+    `--app=http://127.0.0.1:${srv.address().port}/`], { stdio: ["ignore", "ignore", fs.openSync(path.join(SHOTS, `chrome-${tag}.log`), "w")] })
   const r = await Promise.race([got, wait(45000).then(() => ({ ok: false, error: "timeout: Chrome did not post a frame in 45 s" }))])
   try { ch.kill() } catch {}
   srv.close(); await wait(1500)
