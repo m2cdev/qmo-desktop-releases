@@ -52,7 +52,7 @@ http.createServer((req, rsp) => {
   if (u.pathname === "/api/desktop/token") return json({ access_token: "demo-access", expires_in: 3600, refresh_token: "demo-refresh", user })
   if (u.pathname === "/api/me" || u.pathname === "/api/desktop/me") return json({ user })
   if (u.pathname === "/desktop/coach") { rsp.writeHead(200, { "content-type": "text/html" }); return rsp.end(oldCoach) }
-  if (u.pathname === "/desktop/demo-coach") { rsp.writeHead(200, { "content-type": "text/html" }); return rsp.end(`<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;background:transparent;height:100%}#root{height:100%}</style></head><body><div id="root"></div><script src="/page.js"></script></body></html>`) }
+  if (u.pathname === "/desktop/demo-coach") { rsp.writeHead(200, { "content-type": "text/html" }); return rsp.end(`<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;700&family=Sora:wght@400;500;600&display=swap"><style>:root{--font-demo-outfit:"Outfit";--font-demo-sora:"Sora"}html,body{margin:0;background:transparent;height:100%}#root{height:100%}</style></head><body><div id="root"></div><script src="/page.js"></script></body></html>`) }
   if (u.pathname === "/page.js") { rsp.writeHead(200, { "content-type": "text/javascript" }); return rsp.end(page) }
   const m = /^\/api\/demo-engine\/calls\/([^/]+)\/plan$/.exec(u.pathname)
   if (m) { if (m[1] === "cs-route-np") return json({ error: "not_found" }, 404); rsp.writeHead(200, { "content-type": "application/json" }); return rsp.end(plan) }
@@ -218,6 +218,9 @@ const readable = (m) => m && m.panelContrast && m.panelContrast.ratio >= 4.5 && 
 async function cardStates(tag, id, w) {
   const send = (o) => main.webContents.executeJavaScript(`window.qmo.coach.send(${JSON.stringify({ callSessionId: id, ...o })})`)
   // 1. No-prep startup (nothing said yet): the opener card.
+  const fonts = await inPage(w, `document.fonts.ready.then(() => [...document.fonts].filter((f) => f.status === "loaded").map((f) => f.family + " " + f.weight))`).catch((e) => String(e))
+  res.info.fontsLoaded = fonts
+  check(`${tag}: the card's Qmo fonts (Outfit text, Sora labels) are the ones drawn`, Array.isArray(fonts) && fonts.some((f) => /Outfit/.test(f)) && fonts.some((f) => /Sora/.test(f)), fonts)
   let s = shotOf(`${tag}-state-startup`); const m0 = await measure(w, "startup", s)
   check(`${tag}: no-prep startup: text readable (>= 4.5:1 panel and Say next card) and the yellow Q mark on screen`, readable(m0) && m0.yellowQ >= 20, m0)
   // 2. Live guidance: the walk moves to step 3, a must-do chip and a branch card (prospect asked a question) show.
@@ -247,7 +250,7 @@ async function cardStates(tag, id, w) {
   const b1 = await inPage(w, btnJs("Show the whole walkthrough")).catch(() => null)
   if (b1) { const bb = w.getBounds(); await act(`click ${osPt(bb.x + b1.x, bb.y + b1.y)}`); await wait(1500) }
   const t3 = await inPage(w, "document.body.innerText").catch(() => "")
-  const titles = SEG.filter((g) => t3.includes(g.title)).length
+  const titles = SEG.filter((g) => t3.toLowerCase().includes(String(g.title).toLowerCase())).length
   check(`${tag}: open detail: one OS click on Walkthrough shows the whole walkthrough (step titles on the card)`, b1 && titles >= Math.min(3, SEG.length), { button: b1, titlesShown: titles, of: SEG.length, text: t3.slice(0, 500) })
   s = shotOf(`${tag}-state-walkthrough`); const m3 = await measure(w, "walkthrough", s)
   check(`${tag}: open detail: text readable (>= 4.5:1) over the meeting`, readable(m3), m3)
