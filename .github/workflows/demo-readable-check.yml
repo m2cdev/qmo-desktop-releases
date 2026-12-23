@@ -1,0 +1,85 @@
+# Demo window READABLE check (Dec 23, App #2212 readable Qmo-branded default): on a real Mac and a real Windows machine,
+# the demo coach page as App main builds it (default settings) in a window with the Demo Engine window's exact options,
+# over the meeting picture and a worst-case stripe backdrop, photographed with the OS screenshot tool. Measures bleed,
+# WCAG text contrast and the Qmo yellow mark. See bubble-check/demo-readable.cjs.
+#
+#   gh workflow run demo-readable-check.yml --repo m2cdev/qmo-desktop-releases -f harness=<url of base64 tar.gz> [-f mac=macos-15-intel]
+#
+# The harness (coach.html, app.js = the App's DemoCoachWindow with a stub bridge, meeting.jpg) is fetched from the URL.
+
+name: demo-readable-check
+
+on:
+  workflow_dispatch:
+    inputs:
+      harness:
+        description: "URL of the harness: base64 of a tar.gz with coach.html, app.js, meeting.jpg"
+        required: true
+      ref:
+        description: "qmo-desktop ref (its Electron version is used)"
+        required: false
+        default: main
+      mac:
+        description: "Mac runner (macos-15 Apple silicon; macos-15-intel when busy)"
+        required: false
+        default: macos-15
+
+permissions:
+  contents: read
+
+jobs:
+  look:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ["${{ inputs.mac || 'macos-15' }}", windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      CHECKDIR: ${{ github.workspace }}/check/bubble-check
+      RESULT: ${{ github.workspace }}/result-${{ matrix.os }}.json
+      SHOTS: ${{ github.workspace }}/shots
+      HARNESS: ${{ github.workspace }}/harness
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: check
+      - uses: actions/checkout@v4
+        with:
+          repository: m2cdev/qmo-desktop
+          ref: ${{ inputs.ref || 'main' }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          path: app
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+        working-directory: app
+      - name: Fetch harness
+        shell: bash
+        env:
+          URL: ${{ inputs.harness }}
+        run: |
+          set -euo pipefail
+          # node decodes (macOS and Windows base64 flags differ); relative paths for Git Bash tar on Windows
+          mkdir -p harness; curl -fsSL "$URL" -o h.b64
+          node -e 'const fs=require("fs");fs.writeFileSync("h.tgz",Buffer.from(fs.readFileSync("h.b64","utf8"),"base64"))'
+          cd harness && tar xzf ../h.tgz && ls -la
+      - name: Readable check
+        shell: bash
+        working-directory: app
+        run: npx electron "$CHECKDIR/demo-readable.cjs" 2>&1 | grep -v "ERROR:\|Fontconfig" || true
+      - name: Results
+        if: always()
+        shell: bash
+        run: node "$CHECKDIR/summary.cjs" "$RESULT" "${{ matrix.os }}" && (cat "$RESULT" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.stringify(JSON.parse(s).info)))')
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: demo-readable-check-${{ matrix.os }}
+          retention-days: 3
+          path: |
+            result-${{ matrix.os }}.json
+            shots/
