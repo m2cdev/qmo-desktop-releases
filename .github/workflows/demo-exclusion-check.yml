@@ -82,6 +82,19 @@ jobs:
             const fs=require("fs"),p=require("path");const files=[];const walk=(d)=>{for(const f of fs.readdirSync(d)){const q=p.join(d,f);fs.statSync(q).isDirectory()?walk(q):/\.js$/.test(f)&&files.push(q)}};walk(process.argv[1]);
             let hit=null;for(const f of files){const s=fs.readFileSync(f,"utf8");const i=s.indexOf("demo-coach");if(i<0)continue;const m=s.match(/setContentProtection\((true|!0)\)/g)||[];const h=s.match(/setCaptureProtection\(\w+, ?(true|!0|[^()]*shareHidden\(\) ?\?\? ?(true|!0))\)/g)||[];const reShow=/function setCaptureProtection\([^]{0,600}setContentProtection[^]{0,300}\.on\("show"/.test(s);if(m.length||(h.length&&reShow))hit={file:p.relative(process.argv[1],f),calls:m.length,helperCalls:h.length,reappliedOnShow:reShow}}
             const out={shippedHasProtection:!!hit,hit};console.log(JSON.stringify(out));fs.writeFileSync(process.env.GITHUB_WORKSPACE+"/shipped.json",JSON.stringify(out));if(!hit)process.exit(1)' "$D/app/out"
+      # Dec 23: the runner's real Google Chrome needs the macOS Screen Recording permission, like a rep's Chrome after
+      # they allow it once for Meet. Granted in the TCC databases (the runner has SIP off), same as clicking Allow.
+      - name: Allow Google Chrome to record the screen (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -x
+          for DB in "/Library/Application Support/com.apple.TCC/TCC.db" "$HOME/Library/Application Support/com.apple.TCC/TCC.db"; do
+            sudo sqlite3 "$DB" "PRAGMA table_info(access);" | cut -d'|' -f2 | tr '\n' ' '; echo
+            sudo sqlite3 "$DB" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, flags, last_modified) VALUES ('kTCCServiceScreenCapture', 'com.google.Chrome', 0, 2, 3, 1, 0, CAST(strftime('%s','now') AS INTEGER));" || true
+            sudo sqlite3 "$DB" "select client, auth_value from access where service='kTCCServiceScreenCapture';" || true
+          done
+          /Applications/Google\ Chrome.app/Contents/MacOS/Google\ Chrome --version || true
       - name: Capture exclusion check
         shell: bash
         working-directory: app
