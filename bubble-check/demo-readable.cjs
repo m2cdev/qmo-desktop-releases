@@ -98,5 +98,6 @@ async function run() {
   check("readable: text contrast >= 4.5:1 (WCAG AA) over the meeting picture", tm.ratio >= 4.5, tm)
   check("Qmo branded: the yellow (#FFC801) Q mark is on screen", yellow >= 30, { yellow })
 }
+app.on("window-all-closed", () => {}) // keep running between backdrops
 app.whenReady().then(() => run()).catch((e) => check("run", false, String(e && e.stack || e)))
   .finally(() => { fs.writeFileSync(RESULT, JSON.stringify(res, null, 2)); setTimeout(() => app.exit(0), 300) })
