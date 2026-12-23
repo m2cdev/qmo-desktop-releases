@@ -310,7 +310,10 @@ async function demoScenario(tag, id, recorded, { interact = false, planOk = true
   const sh = seeThrough(hid, fh, d, w.getBounds())
   const alphaHidden = await ownAlpha(w, `${tag}-hidden`)
   res.info[tag].hidden = { capture: sh, ownSeeThrough: alphaHidden, sameWindow: demoWin() === w, visibleToRep: w.isVisible() }
-  check(`${tag}: share hidden: still on the rep's screen, same see-through window (own rendering >= 40% clear)`, demoWin() === w && w.isVisible() && alphaHidden >= 0.4 && Math.abs(alphaHidden - alphaShown) <= 0.1, { alphaShown, alphaHidden })
+  // Dec 23: the ">= 40% clear" bar came from the Dec 22 see-through look. Since App #2212 (Youssef: "invisible, hard to
+  // read") the card is a solid readable panel, and a small card is mostly text, so that share is no longer a goal. What is
+  // checked: hiding from the share keeps the very same window on the rep's screen and draws it the same way.
+  check(`${tag}: share hidden: still on the rep's screen, the same window drawn the same way (own rendering within 2 points)`, demoWin() === w && w.isVisible() && Math.abs(alphaHidden - alphaShown) <= 0.02, { alphaShown, alphaHidden })
   check(`${tag}: share hidden: left out of the OS capture`, sh && sh.unchanged >= 0.97, sh)
   await main.webContents.executeJavaScript("window.qmo.coach.setHidden(false)"); await wait(800)
   if (states) { await freshBase(`${tag}-s`, w); await cardStates(tag, id, w) }
