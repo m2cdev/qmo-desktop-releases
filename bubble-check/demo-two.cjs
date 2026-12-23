@@ -281,7 +281,7 @@ async function twoWindows() {
 }
 
 async function perfScenario(label) {
-  const id = "cs-perf-" + label
+  const id = "cs-perf-" + String(label).replace(/\W/g, "")
   pageName = HAS_PERF ? "page-perf.js" : "page.js"
   const P = await openCall(id)
   if (!P.all.length) { check(`G ${label}: demo window opened`, false); return }
