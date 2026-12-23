@@ -355,7 +355,10 @@ async function demoScenario(tag, id, recorded, { interact = false, planOk = true
     const b0 = w.getBounds()
     if (bar) { await act(`drag ${osPt(b0.x + bar.x, b0.y + bar.y)} ${osPt(b0.x + bar.x - 180, b0.y + bar.y + 120)}`); await wait(900) }
     const b1 = w.getBounds()
-    check(`${tag}: OS mouse drag by the top bar moves the card`, bar && Math.abs(b1.x - b0.x + 180) <= 24 && Math.abs(b1.y - b0.y - 120) <= 24, { from: b0, to: b1, bar })
+    // Dec 23: the wide card is 640 x 600, and Windows' 1024 x 720 work area stops a drag at its bottom edge (run 51385960297:
+    // y 80 -> 120 = bottom 720). Expect the move the screen allows.
+    const dyOk = Math.max(0, Math.min(120, wa.y + wa.height - (b0.y + b0.height)))
+    check(`${tag}: OS mouse drag by the top bar moves the card`, bar && Math.abs(b1.x - b0.x + 180) <= 24 && Math.abs(b1.y - b0.y - dyOk) <= 24 && b1.y > b0.y, { from: b0, to: b1, bar, dyOk })
     const t1 = await inPage(w, TOGGLE_JS).catch(() => null)
     if (t1) { const bb = w.getBounds(); await act(`click ${osPt(bb.x + t1.x, bb.y + t1.y)}`); await wait(1500) }
     const t2 = await inPage(w, TOGGLE_JS).catch(() => null)
