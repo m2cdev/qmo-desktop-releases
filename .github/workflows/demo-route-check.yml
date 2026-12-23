@@ -25,6 +25,10 @@ on:
         description: "1 = only the CPU check (G): harness needs page-old.js and page-fix.js built with NEXT_PUBLIC_REALTIME_WS_URL=ws://127.0.0.1:4802"
         required: false
         default: ""
+      script:
+        description: "harness script in bubble-check/ (demo-route.cjs or demo-two.cjs)"
+        required: false
+        default: demo-route.cjs
       mac:
         description: "Mac runner"
         required: false
@@ -52,6 +56,7 @@ jobs:
       QMO_APP_URL: http://127.0.0.1:4799
       QMO_REALTIME_URL: ws://127.0.0.1:9
       PERF_ONLY: ${{ inputs.perf }}
+      PERF_LABEL: ${{ inputs.shipped || inputs.ref }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -116,7 +121,7 @@ jobs:
             powershell -NoProfile -ExecutionPolicy Bypass -File "$CHECKDIR/driver-win.ps1" -Cmd "$(cygpath -w "$CMD")" &
           fi
           sleep 2
-          npx electron "$CHECKDIR/demo-route.cjs" 2>&1 | tee "$SHOTS/harness-${{ matrix.os }}.log" | grep -v "ERROR:\|Fontconfig" || true
+          npx electron "$CHECKDIR/${{ inputs.script || 'demo-route.cjs' }}" 2>&1 | tee "$SHOTS/harness-${{ matrix.os }}.log" | grep -v "ERROR:\|Fontconfig" || true
           touch "$CMD/stop"; sleep 1
           cp "$CMD/driver.log" "$SHOTS/driver-${{ matrix.os }}.log" 2>/dev/null || true
       - name: Results
