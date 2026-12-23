@@ -6,6 +6,8 @@
 //   1. desktopCapturer screen thumbnail (Chromium's screen capturer, what Electron apps and Zoom-like tools use),
 //   2. getDisplayMedia of the whole screen in a page (the WebRTC path Google Meet / Teams in a browser use),
 //   3. the OS tool: macOS `screencapture`, Windows GDI CopyFromScreen (BitBlt),
+//   4. (Dec 23) the runner's real Google Chrome stable, a separate browser process, sharing "Entire screen" through
+//      getDisplayMedia exactly as a Google Meet / Teams web tab does (auto-picked with Chrome's own command line switch),
 // and samples the pixel at the centre of each window. Pass = the protected window is NOT red in every capture while
 // the control IS red in the same capture; then protection is turned off on the same window and it must show up red.
 // env: RESULT, SHOTS
@@ -77,6 +79,41 @@ function viaOs(file) {
   return nativeImage.createFromPath(file)
 }
 
+// Real Google Chrome stable: a page on a local server calls getDisplayMedia, Chrome auto-picks the entire screen
+// (--auto-select-desktop-capture-source), the page draws one frame and posts it back as a PNG.
+const http = require("http")
+const CHROME = process.platform === "darwin" ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  : process.platform === "win32" ? ["C:/Program Files/Google/Chrome/Application/chrome.exe", "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe"].find((f) => fs.existsSync(f)) : null
+const CAP_PAGE = `<!doctype html><body style="margin:0;background:#fff"><script>
+(async () => { let body
+  try { const s = await navigator.mediaDevices.getDisplayMedia({ video: { displaySurface: "monitor" }, audio: false, selfBrowserSurface: "exclude", surfaceSwitching: "exclude", monitorTypeSurfaces: "include" })
+    const t = s.getVideoTracks()[0]; const v = document.createElement("video"); v.muted = true; v.srcObject = s; await v.play()
+    await new Promise((r) => setTimeout(r, 1500)); const c = document.createElement("canvas"); c.width = v.videoWidth; c.height = v.videoHeight
+    c.getContext("2d").drawImage(v, 0, 0); body = JSON.stringify({ ok: true, label: t.label, settings: t.getSettings(), ua: navigator.userAgent, png: c.toDataURL("image/png") }); s.getTracks().forEach((x) => x.stop())
+  } catch (e) { body = JSON.stringify({ ok: false, error: String(e && (e.name + ": " + e.message) || e), ua: navigator.userAgent }) }
+  await fetch("/result", { method: "POST", body })
+})()
+</script></body>`
+async function viaChrome(tag) {
+  if (!CHROME || !fs.existsSync(CHROME)) throw new Error("Google Chrome not found on this runner")
+  let done; const got = new Promise((r) => (done = r))
+  const srv = http.createServer((req, res2) => {
+    if (req.method === "POST") { let b = ""; req.on("data", (d) => (b += d)).on("end", () => { res2.end("ok"); done(JSON.parse(b)) }); return }
+    res2.setHeader("content-type", "text/html"); res2.end(CAP_PAGE)
+  })
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r))
+  const prof = fs.mkdtempSync(path.join(os.tmpdir(), "qmo-chrome-"))
+  const ch = cp.spawn(CHROME, [`--user-data-dir=${prof}`, "--no-first-run", "--no-default-browser-check", "--disable-features=Translate",
+    "--auto-select-desktop-capture-source=Entire screen", "--use-fake-ui-for-media-stream", "--window-position=0,0", "--window-size=420,160",
+    `--app=http://127.0.0.1:${srv.address().port}/`], { stdio: "ignore" })
+  const r = await Promise.race([got, wait(45000).then(() => ({ ok: false, error: "timeout: Chrome did not post a frame in 45 s" }))])
+  try { ch.kill() } catch {}
+  srv.close(); await wait(1500)
+  res.info[`chrome-${tag}`] = { ok: r.ok, error: r.error, label: r.label, settings: r.settings, ua: r.ua }
+  if (!r.ok) throw new Error(r.error)
+  return nativeImage.createFromDataURL(r.png)
+}
+
 function affinity(w) {
   if (process.platform !== "win32") return null
   const h = w.getNativeWindowHandle(); const hwnd = h.length >= 8 ? h.readBigUInt64LE(0) : BigInt(h.readUInt32LE(0))
@@ -87,7 +124,7 @@ function affinity(w) {
 
 async function captureAll(probe, d, tag) {
   const out = {}
-  for (const [name, fn] of [["thumbnail", () => viaThumbnail(d)], ["getDisplayMedia", () => viaDisplayMedia(probe, d)], ["os", async () => viaOs(path.join(SHOTS, `os-${tag}.png`))]]) {
+  for (const [name, fn] of [["thumbnail", () => viaThumbnail(d)], ["getDisplayMedia", () => viaDisplayMedia(probe, d)], ["os", async () => viaOs(path.join(SHOTS, `os-${tag}.png`))], ["chromeStable", () => viaChrome(tag)]]) {
     try { const img = await fn(); if (img && !img.isEmpty()) { out[name] = img; fs.writeFileSync(path.join(SHOTS, `${name}-${tag}.png`), img.toPNG()) } else out[name] = null }
     catch (e) { out[name] = null; res.info[`${name}-${tag}-error`] = String(e && e.message || e).slice(0, 300) }
   }
