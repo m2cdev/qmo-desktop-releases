@@ -35,6 +35,8 @@ const save = () => fs.writeFileSync(RESULT, JSON.stringify(res, null, 1))
 // ---- The app's stand-in (sign-in as in stub.cjs, the old coach page, the demo coach page and its plan).
 const PORT = 4799
 const page = fs.readFileSync(path.join(HARNESS, "page.js"))
+const PERF = process.env.PERF_ONLY === "1"
+let pageName = "page.js" // perf runs swap in page-old.js / page-fix.js
 const plan = fs.readFileSync(path.join(HARNESS, "plan.json"))
 const OPENER = (() => { try { const j = JSON.parse(plan); const p = j.data?.plan ?? j.plan ?? j; return String(p.segments[0].lines[0].text).split(/(?<=[.?!])\s/)[0] } catch { return "\u0000" } })()
 const user = { id: "demo-user", email: "demo@qmo.test", name: "Demo Rep", companyId: "demo-co", companyName: "Demo workspace" }
@@ -53,7 +55,8 @@ http.createServer((req, rsp) => {
   if (u.pathname === "/api/me" || u.pathname === "/api/desktop/me") return json({ user })
   if (u.pathname === "/desktop/coach") { rsp.writeHead(200, { "content-type": "text/html" }); return rsp.end(oldCoach) }
   if (u.pathname === "/desktop/demo-coach") { rsp.writeHead(200, { "content-type": "text/html" }); return rsp.end(`<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;700&family=Sora:wght@400;500;600&display=swap"><style>:root{--font-demo-outfit:"Outfit";--font-demo-sora:"Sora"}html,body{margin:0;background:transparent;height:100%}#root{height:100%}</style></head><body><div id="root"></div><script src="/page.js"></script></body></html>`) }
-  if (u.pathname === "/page.js") { rsp.writeHead(200, { "content-type": "text/javascript" }); return rsp.end(page) }
+  if (u.pathname === "/page.js") { rsp.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-store" }); return rsp.end(pageName === "page.js" ? page : fs.readFileSync(path.join(HARNESS, pageName))) }
+  if (PERF && u.pathname === "/api/auth/token") return json({ token: "perf" })
   const m = /^\/api\/demo-engine\/calls\/([^/]+)\/plan$/.exec(u.pathname)
   if (m) { if (m[1] === "cs-route-np") return json({ error: "not_found" }, 404); rsp.writeHead(200, { "content-type": "application/json" }); return rsp.end(plan) }
   if (u.pathname === "/api/demo-engine/prefs") return json({})
@@ -363,6 +366,58 @@ async function demoScenario(tag, id, recorded, { interact = false, planOk = true
   await endCall(id)
 }
 
+
+// ---- G: CPU cost (Youssef 2026-12-23 11:21 AM ET "its blasting my ac fans"). The same demo window with the old page and the
+// fixed page, idle and while the prospect talks (an interim word every 200 ms over the page's own call socket), measured
+// with Electron's own per-process CPU (app.getAppMetrics: main, renderer, GPU). PERF_ONLY=1 runs only this.
+const socks = new Set()
+const wsFrame = (str) => { const b = Buffer.from(str); const h = b.length < 126 ? Buffer.from([0x81, b.length]) : Buffer.from([0x81, 126, b.length >> 8, b.length & 255]); return Buffer.concat([h, b]) }
+if (PERF) http.createServer((q, r) => { r.writeHead(426); r.end() }).on("upgrade", (req, sock) => {
+  const key = req.headers["sec-websocket-key"]; const acc = require("crypto").createHash("sha1").update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64")
+  sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acc}\r\n\r\n`)
+  socks.add(sock); sock.on("data", () => {}); sock.on("close", () => socks.delete(sock)); sock.on("error", () => socks.delete(sock))
+}).listen(4802, "127.0.0.1")
+const bcast = (o) => { const f = wsFrame(JSON.stringify(o)); for (const k of socks) { try { k.write(f) } catch {} } }
+// cumulativeCPUUsage (seconds since start) when Electron has it, else percentCPUUsage (since the previous call) averaged.
+const cpuNow = () => { const by = {}, pct = {}; let cum = true; for (const m of app.getAppMetrics()) { const k = m.type === "Utility" ? `Utility:${m.serviceName || m.name || ""}` : m.type; if (typeof m.cpu.cumulativeCPUUsage !== "number") cum = false; by[k] = (by[k] || 0) + (m.cpu.cumulativeCPUUsage || 0); pct[k] = (pct[k] || 0) + (m.cpu.percentCPUUsage || 0) } return { by, pct, cum } }
+const cpuDelta = (a, b, secs) => { const o = {}; let tot = 0; for (const k of new Set([...Object.keys(a.by), ...Object.keys(b.by), ...Object.keys(b.pct)])) { const v = a.cum && b.cum ? ((b.by[k] || 0) - (a.by[k] || 0)) / secs * 100 : (b.pct[k] || 0); o[k] = Math.round(v * 10) / 10; tot += v } o.total = Math.round(tot * 10) / 10; o.how = a.cum && b.cum ? "cumulative" : "percent"; return o }
+const WORDS = "we have about forty people in IT and every week someone leaves and we spend hours figuring out which accounts they still have access to across all the tools".split(" ")
+async function perfScenario(name) {
+  pageName = name; const id = `cs-perf-${name.replace(/\W/g, "")}`
+  const wt = await startDemo(id, true, { type: "call_started", callSessionId: id, demoEngine: "on", coachMode: "demo" })
+  let w = null
+  for (let t = 0; t < 15000 && !(w && w.isVisible()); t += 100) { w = demoWin(); await wait(100) }
+  wt.stop()
+  if (!w) { check(`G ${name}: demo window opened`, false); return null }
+  await wait(4000)
+  const a = d.workArea; w.setBounds({ x: a.x + a.width - 680, y: a.y + 40, width: 640, height: 600 }); await wait(1500)
+  const send = (o) => main.webContents.executeJavaScript(`window.qmo.coach.send(${JSON.stringify({ callSessionId: id, ...o })})`)
+  if (SEG.length >= 3) { const sg = SEG[2]; await send({ type: "demo_engine.position.update", segmentId: sg.id, lineId: sg.lines[0].id, segmentIndex: 2, segmentCount: SEG.length, progress: 0.3, covered: [], skipped: [], source: "tracker" }) }
+  await wait(1500)
+  const info = await inPage(w, `({ socket: ${socks.size}, layout: document.querySelector('[data-testid="de-layout"]')?.getAttribute('data-layout') ?? null, blurs: [...document.querySelectorAll('*')].map((e) => getComputedStyle(e).backdropFilter).filter((v) => v && v !== 'none').length, size: [innerWidth, innerHeight] })`).catch((e) => String(e))
+  const IDLE = 15, TALK = 20
+  let c0 = cpuNow(); await wait(IDLE * 1000); const idle = cpuDelta(c0, cpuNow(), IDLE)
+  c0 = cpuNow(); const end = Date.now() + TALK * 1000; let q = 1, n = 0, spk = "prospect", wi = 0
+  while (Date.now() < end) { n++; bcast({ type: "utterance", callSessionId: id, seq: q++, speaker: spk, text: WORDS.slice(wi, wi + (n % 12 || 12)).join(" "), isFinal: n % 12 === 0 }); if (n % 12 === 0) { spk = spk === "prospect" ? "rep" : "prospect"; wi = (wi + 12) % 20 } await wait(200) }
+  const talk = cpuDelta(c0, cpuNow(), TALK)
+  const heard = await inPage(w, `document.querySelector('[data-testid="de-heard"]')?.textContent?.slice(0, 80) ?? null`).catch(() => null)
+  const sh = shotOf(`G-${name}`); try { crop(sh, w.getBounds(), `G-${name}`) } catch {}
+  const r = { page: name, info, idle, talk, heard }; res.info[`G ${name}`] = r; log("G", JSON.stringify(r))
+  check(`G ${name}: the call socket delivered the prospect's words to the card`, info && info.socket > 0 && !!heard, { socket: info && info.socket, heard })
+  await endCall(id)
+  return r
+}
+async function perfRun() {
+  const old = await perfScenario("page-old.js"); const fix = await perfScenario("page-fix.js")
+  if (old && fix) {
+    const pair = (x) => Math.round((x.Tab || 0) + (x.GPU || 0) + (x.Browser || 0))
+    res.info.G = { oldTalk: old.talk.total, fixTalk: fix.talk.total, oldIdle: old.idle.total, fixIdle: fix.idle.total }
+    check("G fixed page: no backdrop blur in the desktop window", fix.info && fix.info.blurs === 0, { old: old.info && old.info.blurs, fix: fix.info && fix.info.blurs })
+    check("G while the prospect talks the fixed page uses less CPU than the old page (renderer + GPU + main)", pair(fix.talk) < pair(old.talk), { old: old.talk, fix: fix.talk })
+    check("G idle: the fixed page is no heavier than the old page", pair(fix.idle) <= pair(old.idle) + 3, { old: old.idle, fix: fix.idle })
+  }
+}
+
 async function run() {
   main = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes("index.html"))
   for (let t = 0; t < 20000 && !main; t += 250) { await wait(250); main = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes("index.html")) }
@@ -380,6 +435,7 @@ async function run() {
   await back.loadURL("data:text/html," + encodeURIComponent(`<body style="margin:0;height:100vh;background:linear-gradient(135deg,#8aa0b4,#4d5d6c 60%,#2f3b46)"><div style="position:absolute;left:30%;top:18%;width:40%;height:70%;border-radius:45% 45% 40% 40%;background:radial-gradient(circle at 50% 40%,#e7c3a3,#b98b6a 70%)"></div><div style="position:absolute;left:4%;bottom:6%;font:28px Arial;color:#fff">Prospect (meeting stand-in)</div></body>`))
   back.showInactive(); await wait(1500)
   base = shotOf("base")
+  if (PERF) { await perfRun(); return }
 
   await demoScenario("A recorded", "cs-route-a", true, { interact: true, states: true })
   await demoScenario("B coach only", "cs-route-b", false)
