@@ -173,7 +173,7 @@ const crop = (img, r, tag) => fs.writeFileSync(path.join(SHOTS, `${OSN}-${tag}-c
 
 
 // ---- Dec 23 (Youssef 6:10 AM "i was always talking about desktop app"): readability of the card in the three states a rep
-// sees on a demo (no-prep startup, live guidance, the whole walkthrough), measured in the OS screenshot of the real window.
+// sees on a demo (no-prep startup, live guidance, a show-me answer, the small screen), measured in the OS screenshot of the real window.
 const SEG = (() => { try { const j = JSON.parse(plan); return (j.data?.plan ?? j.plan ?? j).segments || [] } catch { return [] } })()
 const lin = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4) }
 const lum = (r, g, b) => 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
@@ -192,7 +192,7 @@ function textContrast(P) {
 }
 const isYellow = ([r, g, b]) => r > 220 && g > 170 && g < 230 && b < 90
 /** The card's panel in screen coordinates: the drag bar's nearest ancestor that paints a background. */
-const PANEL_JS = `(() => { let el = document.querySelector('[data-testid="de-drag-bar"]'); while (el && el !== document.body) { const bg = getComputedStyle(el).backgroundColor; if (bg && !/rgba\\(0, 0, 0, 0\\)|transparent/.test(bg)) { const r = el.getBoundingClientRect(); return { x: r.left, y: r.top, width: r.width, height: r.height, bg } } el = el.parentElement } return null })()`
+const PANEL_JS = `(() => { const bar = document.querySelector('[data-testid="de-drag-bar"]'), pan = document.querySelector('[data-testid="de-panel"]'); if (bar && pan) { const a = bar.getBoundingClientRect(), b = pan.getBoundingClientRect(), x = Math.min(a.left, b.left), y = Math.min(a.top, b.top); return { x, y, width: Math.max(a.right, b.right) - x, height: Math.max(a.bottom, b.bottom) - y, bg: getComputedStyle(pan).backgroundColor, redo: true } } let el = document.querySelector('[data-testid="de-drag-bar"]'); while (el && el !== document.body) { const bg = getComputedStyle(el).backgroundColor; if (bg && !/rgba\\(0, 0, 0, 0\\)|transparent/.test(bg)) { const r = el.getBoundingClientRect(); return { x: r.left, y: r.top, width: r.width, height: r.height, bg } } el = el.parentElement } return null })()`
 const FOCUS_JS = `(() => { const f = document.querySelector('[data-testid="de-focus"]'); if (!f) return null; const r = f.getBoundingClientRect(); return { x: r.left, y: r.top, width: r.width, height: r.height } })()`
 const btnJs = (label) => `(() => { const b = [...document.querySelectorAll('button')].find((e) => e.getAttribute('aria-label') === ${JSON.stringify(label)} || e.textContent.trim() === ${JSON.stringify(label)}); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, text: b.textContent.trim() } })()`
 async function measure(w, tag, shot) {
@@ -238,6 +238,8 @@ async function cardStates(tag, id, w) {
     await wait(1500)
     t = await inPage(w, "document.body.innerText").catch(() => "")
     check(`${tag}: live guidance: a prospect question shows its answer card`, /Pricing is per seat/.test(t), t.slice(0, 400))
+    const heard = await inPage(w, `(() => { const h = document.querySelector('[data-testid="de-heard"]'); if (!h) return null; const r = h.getBoundingClientRect(), p = document.querySelector('[data-testid="de-panel"]').getBoundingClientRect(); return { text: h.innerText, right: Math.round(p.right - r.right), left: Math.round(r.left - p.left) } })()`).catch(() => null)
+    check(`${tag}: what the prospect raised shows as a right-aligned bubble above the answer (Cluely style)`, heard && /Pricing question/.test(heard.text) && heard.right < heard.left, heard)
     s = shotOf(`${tag}-state-branch`); const m2 = await measure(w, "branch", s)
     check(`${tag}: live guidance (answer card): text readable (>= 4.5:1) over the meeting`, readable(m2), m2)
     for (const [k, html] of Object.entries(BACKDROPS)) {
@@ -246,18 +248,42 @@ async function cardStates(tag, id, w) {
     }
     await send({ type: "demo_engine.branch.clear", branchId: "b-h1", reason: "addressed" }); await wait(800)
   }
-  // 3. Open detail: the Walkthrough button (one OS click) shows the whole walkthrough, then back.
-  const b1 = await inPage(w, btnJs("Show the whole walkthrough")).catch(() => null)
-  if (b1) { const bb = w.getBounds(); await act(`click ${osPt(bb.x + b1.x, bb.y + b1.y)}`); await wait(1500) }
+  // 3. Dec 23 redo (Youssef: "there shouldnt be buttons for navigiating the call it should be auto based on what the prospect
+  // says"): nothing on the card moves the call, and the card moves on its own. No OS click happens in this whole step.
+  const acts0 = seq
+  const ctl = await inPage(w, `(() => [...document.querySelectorAll('button,[role="button"],a')].filter((e) => e.getClientRects().length).map((e) => ({ tag: e.tagName, role: e.getAttribute("role"), label: e.getAttribute("aria-label") || e.textContent.trim(), testid: e.getAttribute("data-testid") })))()`).catch(() => null)
+  const nav = (ctl || []).filter((c) => c.testid !== "de-share-toggle" && c.testid !== "de-settings-button")
   const t3 = await inPage(w, "document.body.innerText").catch(() => "")
-  const titles = SEG.filter((g) => t3.toLowerCase().includes(String(g.title).toLowerCase())).length
-  check(`${tag}: open detail: one OS click on Walkthrough shows the whole walkthrough (step titles on the card)`, b1 && titles >= Math.min(3, SEG.length), { button: b1, titlesShown: titles, of: SEG.length, text: t3.slice(0, 500) })
-  s = shotOf(`${tag}-state-walkthrough`); const m3 = await measure(w, "walkthrough", s)
-  check(`${tag}: open detail: text readable (>= 4.5:1) over the meeting`, readable(m3), m3)
-  const b2 = await inPage(w, btnJs("Back to say next")).catch(() => null)
-  if (b2) { const bb = w.getBounds(); await act(`click ${osPt(bb.x + b2.x, bb.y + b2.y)}`); await wait(1200) }
-  const b3 = await inPage(w, btnJs("Show the whole walkthrough")).catch(() => null)
-  check(`${tag}: open detail: one OS click on Say next goes back`, b2 && b3, { back: b2, again: b3 })
+  check(`${tag}: no call navigation on the card (the only controls are the share switch and settings; no Walkthrough, Up next, Next or Back)`, Array.isArray(ctl) && nav.length === 0 && !/walkthrough|up next|then back to|back to say/i.test(t3), { controls: ctl, text: t3.slice(0, 300) })
+  if (SEG.length >= 4) {
+    // The tracker moves the walk (what the prospect and rep said): step 4, then back to step 2, no clicks.
+    for (const k of [3, 1]) {
+      const sg = SEG[k]
+      await send({ type: "demo_engine.position.update", segmentId: sg.id, lineId: sg.lines[0].id, segmentIndex: k, segmentCount: SEG.length, progress: k / SEG.length, covered: [], skipped: [], source: "tracker" })
+      await wait(1200)
+      const t = await inPage(w, "document.body.innerText").catch(() => "")
+      const lead = String(sg.lines[0].text).slice(0, 40)
+      check(`${tag}: the card follows the conversation to step ${k + 1} on its own (its line, its title and ${k + 1}/${SEG.length}, no click)`, t.includes(lead) && t.toLowerCase().includes(String(sg.title).toLowerCase()) && t.includes(`${k + 1}/${SEG.length}`), { lead, text: t.slice(0, 400) })
+    }
+    shotOf(`${tag}-state-followed`)
+  }
+  // A "can you show me" answer (several steps) shows at once, all of it, no click.
+  await send({ type: "demo_engine.branch.show", branchId: "b-see", label: "Show me the dashboard", eventType: "question", cards: [{ title: "Answer", lines: [{ text: "Sure, here is the manager dashboard you asked about.", sources: [] }] }, { title: "Proof", lines: [{ text: "Each rep's talk ratio and next steps update after every call.", sources: [] }] }, { title: "Ask back", lines: [{ text: "Is this the view your managers would use each morning?", sources: [], kind: "ask" }] }], resumeLineId: null, tier: 1, sources: [], confidence: 0.9 })
+  await wait(1200)
+  const t4 = await inPage(w, "document.body.innerText").catch(() => "")
+  check(`${tag}: a show-me request shows its whole answer at once (3 steps, no click)`, /manager dashboard you asked about/.test(t4) && /talk ratio/.test(t4) && /managers would use each morning/.test(t4), t4.slice(0, 400))
+  let s4 = shotOf(`${tag}-state-showme`); const m4 = await measure(w, "showme", s4)
+  check(`${tag}: show-me answer: text readable (>= 4.5:1) over the meeting`, readable(m4), m4)
+  await send({ type: "demo_engine.branch.clear", branchId: "b-see", reason: "addressed" }); await wait(800)
+  check(`${tag}: no OS click was needed for any of it`, seq === acts0, { clicks: seq - acts0 })
+  // Small screen (Windows 1024 x 768 opens the card at 260 x 360): the line to say fits, nothing is cut off.
+  const big = w.getBounds()
+  w.setBounds({ ...big, width: 260, height: 360 }); await wait(1500)
+  const fit = await inPage(w, `(() => { const q = (id) => { const e = document.querySelector('[data-testid="' + id + '"]'); if (!e) return null; const r = e.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right) } }; return { vw: innerWidth, vh: innerHeight, panel: q("de-panel"), say: q("de-say"), bar: q("de-drag-bar") } })()`).catch(() => null)
+  const sb = w.getBounds(); s4 = shotOf(`${tag}-state-small`); crop(s4, sb, `${tag}-small`); const m5 = await measure(w, "small", s4)
+  check(`${tag}: small screen (260 x 360 card): the line to say is whole inside the card and the card inside its window`, fit && fit.say && fit.panel && fit.say.bottom <= fit.panel.bottom && fit.panel.bottom <= fit.vh + 1 && fit.panel.right <= fit.vw + 1 && fit.say.right <= fit.panel.right, { bounds: sb, ...fit })
+  check(`${tag}: small screen: text readable (>= 4.5:1)`, readable(m5), m5)
+  w.setBounds(big); await wait(1000)
 }
 
 async function demoScenario(tag, id, recorded, { interact = false, planOk = true, states = false } = {}) {
@@ -291,7 +317,10 @@ async function demoScenario(tag, id, recorded, { interact = false, planOk = true
   await main.webContents.executeJavaScript("window.qmo.coach.setHidden(false)"); await wait(1200)
   const fb = await freshBase(tag, w)
   const shown = shotOf(`${tag}-shared`); crop(shown, w.getBounds(), `${tag}-shared`)
-  const st = seeThrough(shown, fb, d, w.getBounds())
+  // Dec 23 redo: the card is a pill bar and a panel sized to what it says; the rest of the window draws nothing. The
+  // "darkened" bar is measured over the card itself, the "untouched where it draws nothing" bar over the whole window.
+  const cardR = await inPage(w, PANEL_JS).catch(() => null), wb0 = w.getBounds()
+  const st = seeThrough(shown, fb, d, cardR && cardR.redo ? { x: wb0.x + cardR.x + 4, y: wb0.y + cardR.y + 4, width: cardR.width - 8, height: cardR.height - 8 } : wb0)
   const alphaShown = await ownAlpha(w, `${tag}-shared`)
   const ca = clearArea(shown, fb, w.getBounds())
   res.info[tag].shared = { seeThrough: st, ownSeeThrough: alphaShown, clearArea: ca }
