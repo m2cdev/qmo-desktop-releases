@@ -55,6 +55,7 @@ http.createServer((req, rsp) => {
   if (u.pathname === "/api/me" || u.pathname === "/api/desktop/me") return json({ user })
   if (u.pathname === "/desktop/coach") { rsp.writeHead(200, { "content-type": "text/html" }); return rsp.end(oldCoach) }
   if (u.pathname === "/desktop/demo-coach") { rsp.writeHead(200, { "content-type": "text/html" }); return rsp.end(`<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;700&family=Sora:wght@400;500;600&display=swap"><style>:root{--font-demo-outfit:"Outfit";--font-demo-sora:"Sora"}html,body{margin:0;background:transparent;height:100%}#root{height:100%}</style></head><body><div id="root"></div><script src="/page.js"></script></body></html>`) }
+  if (u.pathname === "/brand/qmo-mark-colour-dark.svg" && fs.existsSync(path.join(HARNESS, "qmo-mark-colour-dark.svg"))) { rsp.writeHead(200, { "content-type": "image/svg+xml" }); return rsp.end(fs.readFileSync(path.join(HARNESS, "qmo-mark-colour-dark.svg"))) }
   if (u.pathname === "/page.js") { rsp.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-store" }); return rsp.end(pageName === "page.js" ? page : fs.readFileSync(path.join(HARNESS, pageName))) }
   if (PERF && u.pathname === "/api/auth/token") return json({ token: "perf" })
   const m = /^\/api\/demo-engine\/calls\/([^/]+)\/plan$/.exec(u.pathname)
@@ -218,6 +219,9 @@ const BACKDROPS = {
 }
 const MEETING = `<body style="margin:0;height:100vh;background:linear-gradient(135deg,#8aa0b4,#4d5d6c 60%,#2f3b46)"><div style="position:absolute;left:30%;top:18%;width:40%;height:70%;border-radius:45% 45% 40% 40%;background:radial-gradient(circle at 50% 40%,#e7c3a3,#b98b6a 70%)"></div><div style="position:absolute;left:4%;bottom:6%;font:28px Arial;color:#fff">Prospect (meeting stand-in)</div></body>`
 const readable = (m) => m && m.panelContrast && m.panelContrast.ratio >= 4.5 && (!m.focusContrast || m.focusContrast.ratio >= 4.5)
+const libCard = (code, stage, name, text) => ({ type: "demo_engine.branch.show", branchId: `lib:${code}:1`, label: stage, eventType: "none", cards: [{ title: name, lines: [{ text, sources: [`card:${code}`] }] }], resumeLineId: null, tier: 1, sources: [`card:${code}`], confidence: 0.9 })
+const MARK_JS = `(() => { const m = document.querySelector('[data-testid="de-qmo-mark"]'); if (!m) return null; const r = m.getBoundingClientRect(); return { src: m.getAttribute("src"), loaded: m.complete && m.naturalWidth > 0, w: Math.round(r.width), h: Math.round(r.height) } })()`
+const SAY_JS = `(() => { const e = document.querySelector('[data-testid="de-say"]'); return e ? e.innerText : null })()`
 async function cardStates(tag, id, w) {
   const send = (o) => main.webContents.executeJavaScript(`window.qmo.coach.send(${JSON.stringify({ callSessionId: id, ...o })})`)
   // 1. No-prep startup (nothing said yet): the opener card.
@@ -225,16 +229,23 @@ async function cardStates(tag, id, w) {
   res.info.fontsLoaded = fonts
   check(`${tag}: the card's Qmo fonts (Outfit text, Sora labels) are the ones drawn`, Array.isArray(fonts) && fonts.some((f) => /Outfit/.test(f)) && fonts.some((f) => /Sora/.test(f)), fonts)
   let s = shotOf(`${tag}-state-startup`); const m0 = await measure(w, "startup", s)
-  check(`${tag}: no-prep startup: text readable (>= 4.5:1 panel and Say next card) and the yellow Q mark on screen`, readable(m0) && m0.yellowQ >= 20, m0)
-  // 2. Live guidance: the walk moves to step 3, a must-do chip and a branch card (prospect asked a question) show.
+  const mark = await inPage(w, MARK_JS).catch(() => null)
+  check(`${tag}: no-prep startup: text readable (>= 4.5:1) and the official Qmo mark drawn (de-qmo-mark loaded)`, readable(m0) && mark && mark.loaded && /qmo-mark/.test(mark.src) && mark.w >= 16, { ...m0, mark })
+  // 2. Dec 23 (Youssef: "remove the timer/tracker progression", "doesn't wait for me to read the card"): a tracker
+  // position update does not put a walk line on the top card; the top card shows only the library card the picker chose.
   if (SEG.length >= 3) {
     const sg = SEG[2], covered = [...SEG[0].lines, ...SEG[1].lines].map((l) => l.id)
     await send({ type: "demo_engine.position.update", segmentId: sg.id, lineId: sg.lines[0].id, segmentIndex: 2, segmentCount: SEG.length, progress: 0.3, covered, skipped: [], source: "tracker" })
-    await send({ type: "demo_engine.must_do.update", chips: [{ id: "c1", text: "Confirm who signs off", rubricRef: "CLOSER: Request", kind: "must_do" }], insertedLine: null, at: Date.now() })
     await wait(1500)
     let t = await inPage(w, "document.body.innerText").catch(() => "")
     const lead = String(sg.lines[0].text).slice(0, 40)
-    check(`${tag}: live guidance: the card follows the walk to step 3 (its first line and Step 3 of ${SEG.length}) with the must-do chip`, t.includes(lead) && t.includes(`3/${SEG.length}`) || (t.includes(lead) && t.includes("Confirm who signs off")), { lead, text: t.slice(0, 400) })
+    const say0 = await inPage(w, SAY_JS).catch(() => null)
+    check(`${tag}: a tracker step change alone puts no walk line on the top card`, !(say0 || "").includes(lead), { lead, say: say0, text: t.slice(0, 300) })
+    await send(libCard("DL-LBL-40", "Label", "Who signs off", "Sounds like it is you and your VP of sales. What does he need to see before he says yes?"))
+    await wait(1500)
+    const say1 = await inPage(w, SAY_JS).catch(() => null)
+    t = await inPage(w, "document.body.innerText").catch(() => "")
+    check(`${tag}: live guidance: the picked library card's line is the one big line on the top card`, /VP of sales/.test(say1 || "") && !/Proof|Ask back/.test(say1 || ""), { say: say1, text: t.slice(0, 400) })
     s = shotOf(`${tag}-state-guidance`); const m1 = await measure(w, "guidance", s)
     check(`${tag}: live guidance: text readable (>= 4.5:1) over the meeting`, readable(m1), m1)
     await send({ type: "demo_engine.branch.show", branchId: "b-h1", label: "Pricing question", eventType: "question", cards: [{ title: "Answer", lines: [{ text: "Pricing is per seat; let me show the workflow first, then walk the numbers with you.", sources: [] }] }, { title: "Ask back", lines: [{ text: "Who else would weigh in on cost?", sources: [], kind: "ask" }] }], resumeLineId: sg.lines[1] ? sg.lines[1].id : null, tier: 1, sources: [], confidence: 0.9 })
@@ -242,7 +253,7 @@ async function cardStates(tag, id, w) {
     t = await inPage(w, "document.body.innerText").catch(() => "")
     check(`${tag}: live guidance: a prospect question shows its answer card`, /Pricing is per seat/.test(t), t.slice(0, 400))
     const heard = await inPage(w, `(() => { const h = document.querySelector('[data-testid="de-heard"]'); if (!h) return null; const r = h.getBoundingClientRect(), p = document.querySelector('[data-testid="de-panel"]').getBoundingClientRect(); return { text: h.innerText, right: Math.round(p.right - r.right), left: Math.round(r.left - p.left) } })()`).catch(() => null)
-    check(`${tag}: what the prospect raised shows as a right-aligned bubble above the answer (Cluely style)`, heard && /Pricing question/.test(heard.text) && heard.right < heard.left, heard)
+    check(`${tag}: the top card keeps only what to say (no heard bubble on it; Youssef Dec 23 "Just keep what to say")`, !heard, heard)
     s = shotOf(`${tag}-state-branch`); const m2 = await measure(w, "branch", s)
     check(`${tag}: live guidance (answer card): text readable (>= 4.5:1) over the meeting`, readable(m2), m2)
     for (const [k, html] of Object.entries(BACKDROPS)) {
@@ -255,21 +266,23 @@ async function cardStates(tag, id, w) {
   // says"): nothing on the card moves the call, and the card moves on its own. No OS click happens in this whole step.
   const acts0 = seq
   const ctl = await inPage(w, `(() => [...document.querySelectorAll('button,[role="button"],a')].filter((e) => e.getClientRects().length).map((e) => ({ tag: e.tagName, role: e.getAttribute("role"), label: e.getAttribute("aria-label") || e.textContent.trim(), testid: e.getAttribute("data-testid") })))()`).catch(() => null)
-  const nav = (ctl || []).filter((c) => c.testid !== "de-share-toggle" && c.testid !== "de-settings-button")
+  const VIEW = new Set(["de-share-toggle", "de-settings-button", "de-view-track", "de-view-prep", "de-transcript-toggle", "de-speaker-toggle"])
+  const nav = (ctl || []).filter((c) => !VIEW.has(c.testid))
   const t3 = await inPage(w, "document.body.innerText").catch(() => "")
-  check(`${tag}: no call navigation on the card (the only controls are the share switch and settings; no Walkthrough, Up next, Next or Back)`, Array.isArray(ctl) && nav.length === 0 && !/walkthrough|up next|then back to|back to say/i.test(t3), { controls: ctl, text: t3.slice(0, 300) })
-  if (SEG.length >= 4) {
-    // The tracker moves the walk (what the prospect and rep said): step 4, then back to step 2, no clicks.
-    for (const k of [3, 1]) {
-      const sg = SEG[k]
-      await send({ type: "demo_engine.position.update", segmentId: sg.id, lineId: sg.lines[0].id, segmentIndex: k, segmentCount: SEG.length, progress: k / SEG.length, covered: [], skipped: [], source: "tracker" })
-      await wait(1200)
-      const t = await inPage(w, "document.body.innerText").catch(() => "")
-      const lead = String(sg.lines[0].text).slice(0, 40)
-      check(`${tag}: the card follows the conversation to step ${k + 1} on its own (its line, its title and ${k + 1}/${SEG.length}, no click)`, t.includes(lead) && t.toLowerCase().includes(String(sg.title).toLowerCase()) && t.includes(`${k + 1}/${SEG.length}`), { lead, text: t.slice(0, 400) })
-    }
-    shotOf(`${tag}-state-followed`)
-  }
+  check(`${tag}: no call navigation on the card (only share, settings, the sidebar's Track/Prep views and the transcript collapse; no Walkthrough, Up next, Next or Back)`, Array.isArray(ctl) && nav.length === 0 && !/walkthrough|up next|then back to|back to say/i.test(t3), { controls: ctl, text: t3.slice(0, 300) })
+  // Sidebar and top card are independent (Youssef Dec 23 "left sidebar and top card should not be connected"), and the
+  // transcript collapses. DOM clicks only (no OS click), after the no-click bar above was measured. A library card is on
+  // screen first so there is a line to say to measure.
+  await send(libCard("DL-LBL-40", "Label", "Who signs off", "Sounds like it is you and your VP of sales. What does he need to see before he says yes?")); await wait(1000)
+  const lay = await inPage(w, `(() => { const r = (id) => { const e = document.querySelector('[data-testid="' + id + '"]'); if (!e) return null; const b = e.getBoundingClientRect(); return { left: Math.round(b.left), right: Math.round(b.right), top: Math.round(b.top), bottom: Math.round(b.bottom) } }; const say = document.querySelector('[data-testid="de-say"]'), side = document.querySelector('[data-testid="de-checklist"]'); return { say: r("de-say"), checklist: r("de-checklist"), transcript: r("de-transcript"), sayInSide: !!(say && side && side.contains(say)) } })()`).catch(() => null)
+  check(`${tag}: left sidebar and top card are separate elements (the line to say is not inside the sidebar)`, lay && lay.say && !lay.sayInSide, lay)
+  const tOpen = await inPage(w, `document.querySelector('[data-testid="de-transcript"]')?.getAttribute('data-open')`).catch(() => null)
+  await inPage(w, `document.querySelector('[data-testid="de-transcript-toggle"]')?.click()`).catch(() => null); await wait(600)
+  const tShut = await inPage(w, `document.querySelector('[data-testid="de-transcript"]')?.getAttribute('data-open')`).catch(() => null)
+  await inPage(w, `document.querySelector('[data-testid="de-transcript-toggle"]')?.click()`).catch(() => null); await wait(600)
+  const tBack = await inPage(w, `document.querySelector('[data-testid="de-transcript"]')?.getAttribute('data-open')`).catch(() => null)
+  check(`${tag}: the live transcript collapses and opens again`, tOpen === "true" && tShut === "false" && tBack === "true", { tOpen, tShut, tBack })
+  shotOf(`${tag}-state-followed`)
   // A "can you show me" answer (several steps) shows at once, all of it, no click.
   await send({ type: "demo_engine.branch.show", branchId: "b-see", label: "Show me the dashboard", eventType: "question", cards: [{ title: "Answer", lines: [{ text: "Sure, here is the manager dashboard you asked about.", sources: [] }] }, { title: "Proof", lines: [{ text: "Each rep's talk ratio and next steps update after every call.", sources: [] }] }, { title: "Ask back", lines: [{ text: "Is this the view your managers would use each morning?", sources: [], kind: "ask" }] }], resumeLineId: null, tier: 1, sources: [], confidence: 0.9 })
   await wait(1200)
@@ -280,6 +293,7 @@ async function cardStates(tag, id, w) {
   await send({ type: "demo_engine.branch.clear", branchId: "b-see", reason: "addressed" }); await wait(800)
   check(`${tag}: no OS click was needed for any of it`, seq === acts0, { clicks: seq - acts0 })
   // Small screen (Windows 1024 x 768 opens the card at 260 x 360): the line to say fits, nothing is cut off.
+  await send(libCard("DL-CLR-27", "Clarify", "Who else", "Besides you and your VP, who else would want a say before you roll this out to the team?")); await wait(1000)
   const big = w.getBounds()
   w.setBounds({ ...big, width: 260, height: 360 }); await wait(1500)
   const fit = await inPage(w, `(() => { const q = (id) => { const e = document.querySelector('[data-testid="' + id + '"]'); if (!e) return null; const r = e.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right) } }; return { vw: innerWidth, vh: innerHeight, panel: q("de-panel"), say: q("de-say"), bar: q("de-drag-bar") } })()`).catch(() => null)
@@ -311,8 +325,9 @@ async function demoScenario(tag, id, recorded, { interact = false, planOk = true
   res.info[tag].text = text.slice(0, 1200)
   if (planOk) {
     // Dec 23: the opener is whatever the harness plan's first line is (a team greeting card comes first when approved, App #2207).
-    check(`${tag}: opening card shows before anyone speaks (the plan's first approved opener line)`, text.includes(OPENER), { opener: OPENER, text: text.slice(0, 300) })
-    check(`${tag}: no blank listening-only card`, !/cards appear as (the )?conversation moves/i.test(text) || text.includes(OPENER), null)
+    // Dec 23 library picker (Youssef: "no hardcoded agenda", "see what the prospect said and come up with the best card"):
+    // before anyone speaks there is no scripted opener on the top card, only the listening state.
+    check(`${tag}: before anyone speaks the top card shows no scripted opener or agenda, only listening`, !text.includes(OPENER) && /Listening/.test(text), { opener: OPENER, text: text.slice(0, 300) })
   } else {
     check(`${tag}: plan unavailable state renders (no crash)`, text.trim().length > 0, text.slice(0, 300))
   }
