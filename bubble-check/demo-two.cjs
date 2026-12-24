@@ -27,6 +27,13 @@ let pageName = "page.js" // perf runs swap in page-old.js / page-fix.js
 const plan = fs.readFileSync(path.join(HARNESS, "plan.json"))
 const OPENER = (() => { try { const j = JSON.parse(plan); const p = j.data?.plan ?? j.plan ?? j; return String(p.segments[0].lines[0].text).split(/(?<=[.?!])\s/)[0] } catch { return "\u0000" } })()
 const user = { id: "demo-user", email: "demo@qmo.test", name: "Demo Rep", companyId: "demo-co", companyName: "Demo workspace" }
+const OPENER_MSG = (() => {
+  try {
+    const j = JSON.parse(plan); const p = j.data?.plan ?? j.plan ?? j; const seg = [...p.segments].sort((a, b) => a.order - b.order)[0]
+    const lines = seg.lines.filter((l) => l.kind !== "do" && l.kind !== "handoff").sort((a, b) => a.order - b.order).slice(0, 3).map((l) => ({ text: l.text, sources: l.sources ?? [] }))
+    return { type: "demo_engine.branch.show", branchId: `open:${p.id}:1`, label: seg.title, eventType: "none", cards: [{ title: seg.title || "Opening", lines }], resumeLineId: null, tier: 1, sources: [], confidence: 1 }
+  } catch { return { type: "demo_engine.branch.show", branchId: "open:x:1", label: "Opening", eventType: "none", cards: [{ title: "Opening", lines: [{ text: "\u0000", sources: [] }] }], resumeLineId: null, tier: 1, sources: [], confidence: 1 } }
+})()
 const oldCoach = `<!doctype html><html><head><meta charset=utf-8><style>body{margin:0;font-family:Arial,sans-serif;background:#0f1115;color:#eee}h1{font-size:13px;margin:14px 16px;text-transform:uppercase;color:#9aa}</style></head><body><h1>Live coach (old panel)</h1><p style="margin:16px">Listening. Cards appear as the conversation moves.</p></body></html>`
 const hits = []
 http.createServer((req, rsp) => {
@@ -204,6 +211,19 @@ async function twoWindows() {
   check("card is top middle of the screen", Math.abs((cb.x + cb.width / 2) - (wa.x + wa.width / 2)) <= 24 && cb.y - wa.y <= 60 && cb.y >= wa.y - 4, { cb, wa })
   check("the two windows do not overlap", cb.x >= tb.x + tb.width || cb.y >= tb.y + tb.height || tb.x >= cb.x + cb.width || tb.y >= cb.y + cb.height, { cb, tb })
   check("neither window steals focus from the meeting (not focused)", !card.isFocused() && !track.isFocused(), { card: card.isFocused(), track: track.isFocused() })
+  // Dec 24 (brief 2026-12-23): before anyone speaks the top card shows the approved prep's opener (engine branch "open:<plan>"),
+  // no countdown or read gate, and it goes when the engine takes it down. The Track and Prep window never shows it as a card.
+  {
+    const sendO = (o) => main.webContents.executeJavaScript(`window.qmo.coach.send(${JSON.stringify({ callSessionId: id, ...o })})`).catch(() => {})
+    await sendO(OPENER_MSG); await wait(1500)
+    const oc = await inPage(card, "document.body.innerText").catch((e) => String(e)), ot = await inPage(track, FIT_JS).catch(() => null)
+    res.info.opener = { card: String(oc).slice(0, 400), trackHasCard: ot && ot.has && ot.has.card }
+    check("before anyone speaks: the card window shows the approved prep's opener, no timer or read gate", String(oc).includes(OPENER) && !/\b\d{1,2}:\d{2}\b|seconds? left|read (it|this) (first|now)/i.test(String(oc)), { opener: OPENER, card: String(oc).slice(0, 300) })
+    try { crop(shotOf("opener"), card.getBounds(), "opener-card") } catch {}
+    await sendO({ type: "demo_engine.branch.clear", branchId: OPENER_MSG.branchId, reason: "stale" }); await wait(1000)
+    const oc2 = await inPage(card, "document.body.innerText").catch((e) => String(e))
+    check("the opener goes when the engine takes it down", !String(oc2).includes(OPENER), String(oc2).slice(0, 200))
+  }
   // Content: the card shows only what to say, the track window has Track and Prep and the transcript.
   const MSGS = [
     { type: "demo_engine.branch.show", branchId: "b1", label: "Pricing", eventType: "objection", cards: [{ title: "Price", lines: [{ id: "l1", text: "Totally fair. Most teams we work with start by replacing two tools, so the net cost is usually lower than what you pay today. Want me to walk through that math with your numbers?", emphasis: null }, { id: "l2", text: "And if it does not pay for itself in the first quarter, you can leave.", emphasis: null }] }], resumeLineId: null, tier: 1, sources: [], confidence: 0.9 },

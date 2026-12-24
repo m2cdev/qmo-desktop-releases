@@ -39,6 +39,13 @@ const PERF = process.env.PERF_ONLY === "1"
 let pageName = "page.js" // perf runs swap in page-old.js / page-fix.js
 const plan = fs.readFileSync(path.join(HARNESS, "plan.json"))
 const OPENER = (() => { try { const j = JSON.parse(plan); const p = j.data?.plan ?? j.plan ?? j; return String(p.segments[0].lines[0].text).split(/(?<=[.?!])\s/)[0] } catch { return "\u0000" } })()
+const OPENER_MSG = (() => {
+  try {
+    const j = JSON.parse(plan); const p = j.data?.plan ?? j.plan ?? j; const seg = [...p.segments].sort((a, b) => a.order - b.order)[0]
+    const lines = seg.lines.filter((l) => l.kind !== "do" && l.kind !== "handoff").sort((a, b) => a.order - b.order).slice(0, 3).map((l) => ({ text: l.text, sources: l.sources ?? [] }))
+    return { type: "demo_engine.branch.show", branchId: `open:${p.id}:1`, label: seg.title, eventType: "none", cards: [{ title: seg.title || "Opening", lines }], resumeLineId: null, tier: 1, sources: [], confidence: 1 }
+  } catch { return { type: "demo_engine.branch.show", branchId: "open:x:1", label: "Opening", eventType: "none", cards: [{ title: "Opening", lines: [{ text: "\u0000", sources: [] }] }], resumeLineId: null, tier: 1, sources: [], confidence: 1 } }
+})()
 const user = { id: "demo-user", email: "demo@qmo.test", name: "Demo Rep", companyId: "demo-co", companyName: "Demo workspace" }
 const oldCoach = `<!doctype html><html><head><meta charset=utf-8><style>body{margin:0;font-family:Arial,sans-serif;background:#0f1115;color:#eee}h1{font-size:13px;margin:14px 16px;text-transform:uppercase;color:#9aa}</style></head><body><h1>Live coach (old panel)</h1><p style="margin:16px">Listening. Cards appear as the conversation moves.</p></body></html>`
 const hits = []
@@ -327,7 +334,19 @@ async function demoScenario(tag, id, recorded, { interact = false, planOk = true
     // Dec 23: the opener is whatever the harness plan's first line is (a team greeting card comes first when approved, App #2207).
     // Dec 23 library picker (Youssef: "no hardcoded agenda", "see what the prospect said and come up with the best card"):
     // before anyone speaks there is no scripted opener on the top card, only the listening state.
-    check(`${tag}: before anyone speaks the top card shows no scripted opener or agenda, only listening`, !text.includes(OPENER) && /Listening/.test(text), { opener: OPENER, text: text.slice(0, 300) })
+    // Dec 24 (brief 2026-12-23 "show the approved prepared opener at launch, no timer, no forced recitation"): before anyone
+    // speaks the engine sends the approved prep's opening lines as the first card (realtime showOpener, branch "open:<plan>").
+    // The top card shows them with no countdown or read gate, and they go when the engine takes them down.
+    check(`${tag}: before the opener arrives the card is in its listening state`, /Listening/.test(text), { text: text.slice(0, 300) })
+    const sendO = (o) => main.webContents.executeJavaScript(`window.qmo.coach.send(${JSON.stringify({ callSessionId: id, ...o })})`)
+    await sendO(OPENER_MSG); await wait(1200)
+    const t0 = await inPage(w, "document.body.innerText").catch((e) => String(e))
+    res.info[tag].opener = t0.slice(0, 600)
+    check(`${tag}: before anyone speaks the top card shows the approved prep's opener, no timer or read gate`, t0.includes(OPENER) && !/\b\d{1,2}:\d{2}\b|seconds? left|read (it|this) (first|now)/i.test(t0), { opener: OPENER, text: t0.slice(0, 300) })
+    shotOf(`${tag}-opener`)
+    await sendO({ type: "demo_engine.branch.clear", branchId: OPENER_MSG.branchId, reason: "stale" }); await wait(1000)
+    const t1 = await inPage(w, "document.body.innerText").catch((e) => String(e))
+    check(`${tag}: the opener goes when the engine takes it down (back to listening)`, !t1.includes(OPENER) && /Listening/.test(t1), { text: t1.slice(0, 300) })
   } else {
     check(`${tag}: plan unavailable state renders (no crash)`, text.trim().length > 0, text.slice(0, 300))
   }
