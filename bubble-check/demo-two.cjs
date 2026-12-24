@@ -169,11 +169,12 @@ async function endCall(id) {
 const shotOf = (tag) => viaOs(path.join(SHOTS, `${OSN}-${tag}.png`))
 const crop = (img, r, tag) => fs.writeFileSync(path.join(SHOTS, `${OSN}-${tag}-crop.png`), img.crop(region(img, d, { x: r.x - 30, y: r.y - 30, width: r.width + 60, height: r.height + 60 })).toPNG())
 const socks = new Set()
+let upgrades = 0
 const wsFrame = (str) => { const b = Buffer.from(str); const h = b.length < 126 ? Buffer.from([0x81, b.length]) : Buffer.from([0x81, 126, b.length >> 8, b.length & 255]); return Buffer.concat([h, b]) }
 if (PERF) http.createServer((q, r) => { r.writeHead(426); r.end() }).on("upgrade", (req, sock) => {
   const key = req.headers["sec-websocket-key"]; const acc = require("crypto").createHash("sha1").update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64")
   sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acc}\r\n\r\n`)
-  socks.add(sock); sock.on("data", () => {}); sock.on("close", () => socks.delete(sock)); sock.on("error", () => socks.delete(sock))
+  upgrades++; socks.add(sock); sock.on("data", (b) => { if (b.length && (b[0] & 0x0f) === 8) { try { sock.end(Buffer.from([0x88, 0])) } catch {} } }); sock.on("close", () => socks.delete(sock)); sock.on("error", () => socks.delete(sock))
 }).listen(4802, "127.0.0.1")
 const bcast = (o) => { const f = wsFrame(JSON.stringify(o)); for (const k of socks) { try { k.write(f) } catch {} } }
 // cumulativeCPUUsage (seconds since start) when Electron has it, else percentCPUUsage (since the previous call) averaged.
@@ -309,13 +310,15 @@ async function perfScenario(label, page) {
   let outbound = 0, resync = 0
   const send0 = main.webContents.send.bind(main.webContents)
   main.webContents.send = (ch, ...a) => { if (ch === "coach:outbound") outbound++; if (ch === "coach:resync") resync++; return send0(ch, ...a) }
+  const up0 = upgrades
   const P = await openCall(id)
   if (!P.all.length) { check(`G ${label}: demo window opened`, false); main.webContents.send = send0; return null }
   await wait(3000)
   const send = (o) => main.webContents.executeJavaScript(`window.qmo.coach.send(${JSON.stringify({ callSessionId: id, ...o })})`)
   if (SEG.length >= 3) { const sg = SEG[2]; await send({ type: "demo_engine.position.update", segmentId: sg.id, lineId: sg.lines[0].id, segmentIndex: 2, segmentCount: SEG.length, progress: 0.3, covered: [], skipped: [] }).catch(() => {}) }
   await wait(1500)
-  const pageSockets = socks.size
+  // Sockets this scenario's windows opened (an earlier page's socket may still be closing).
+  const pageSockets = upgrades - up0
   const IDLE = 15, TALK = 20
   let c0 = cpuNow(), w0 = winCpu(P.all); await wait(IDLE * 1000); const idle = cpuDelta(c0, cpuNow(), IDLE), idleWin = winDelta(w0, winCpu(P.all), IDLE)
   c0 = cpuNow(); w0 = winCpu(P.all); const end = Date.now() + TALK * 1000; let q = 1, n = 0, spk = "prospect", wi = 0
