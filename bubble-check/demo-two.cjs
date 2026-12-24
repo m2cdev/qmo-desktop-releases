@@ -300,25 +300,42 @@ async function twoWindows() {
   check("second call end closes both", demoWins().length === 0)
 }
 
-async function perfScenario(label) {
+// Per window CPU (2026-12-24 "apply measured redraw limits to the LEFT window"): each window's own renderer process.
+const winCpu = (wins) => { const pids = {}; for (const w of wins) { try { pids[w.webContents.getOSProcessId()] = viewOf(w) || "single" } catch {} } const o = {}; for (const m of app.getAppMetrics()) { const v = pids[m.pid]; if (v) o[v] = { cum: m.cpu.cumulativeCPUUsage, pct: m.cpu.percentCPUUsage } } return o }
+const winDelta = (a, b, secs) => { const o = {}; for (const k of Object.keys(b)) o[k] = typeof a[k]?.cum === "number" && typeof b[k]?.cum === "number" ? Math.round(((b[k].cum - a[k].cum) / secs) * 1000) / 10 : Math.round((b[k].pct || 0) * 10) / 10; return o }
+async function perfScenario(label, page) {
   const id = "cs-perf-" + String(label).replace(/\W/g, "")
-  pageName = HAS_PERF ? "page-perf.js" : "page.js"
+  pageName = page
+  let outbound = 0, resync = 0
+  const send0 = main.webContents.send.bind(main.webContents)
+  main.webContents.send = (ch, ...a) => { if (ch === "coach:outbound") outbound++; if (ch === "coach:resync") resync++; return send0(ch, ...a) }
   const P = await openCall(id)
-  if (!P.all.length) { check(`G ${label}: demo window opened`, false); return }
+  if (!P.all.length) { check(`G ${label}: demo window opened`, false); main.webContents.send = send0; return null }
   await wait(3000)
   const send = (o) => main.webContents.executeJavaScript(`window.qmo.coach.send(${JSON.stringify({ callSessionId: id, ...o })})`)
   if (SEG.length >= 3) { const sg = SEG[2]; await send({ type: "demo_engine.position.update", segmentId: sg.id, lineId: sg.lines[0].id, segmentIndex: 2, segmentCount: SEG.length, progress: 0.3, covered: [], skipped: [] }).catch(() => {}) }
   await wait(1500)
+  const pageSockets = socks.size
   const IDLE = 15, TALK = 20
-  let c0 = cpuNow(); await wait(IDLE * 1000); const idle = cpuDelta(c0, cpuNow(), IDLE)
-  c0 = cpuNow(); const end = Date.now() + TALK * 1000; let q = 1, n = 0, spk = "prospect", wi = 0
-  while (Date.now() < end) { n++; bcast({ type: "utterance", callSessionId: id, seq: q++, speaker: spk, text: WORDS.slice(wi, wi + (n % 12 || 12)).join(" "), isFinal: n % 12 === 0 }); if (n % 12 === 0) { spk = spk === "prospect" ? "rep" : "prospect"; wi = (wi + 7) % 20 } await wait(200) }
-  const talk = cpuDelta(c0, cpuNow(), TALK)
-  const r = { label, windows: P.all.length, sockets: socks.size, idle, talk }
-  res.info.perf = r; log("PERF", JSON.stringify(r))
-  check(`perf ${label}: ${P.all.length} window(s), ${socks.size} call socket(s), CPU idle ${idle.total}% and talking ${talk.total}% (percent of one core, all Qmo processes)`, true, r)
-  const sh = shotOf("perf"); try { for (const w of P.all) crop(sh, w.getBounds(), `perf-${viewOf(w) || "single"}`) } catch {}
+  let c0 = cpuNow(), w0 = winCpu(P.all); await wait(IDLE * 1000); const idle = cpuDelta(c0, cpuNow(), IDLE), idleWin = winDelta(w0, winCpu(P.all), IDLE)
+  c0 = cpuNow(); w0 = winCpu(P.all); const end = Date.now() + TALK * 1000; let q = 1, n = 0, spk = "prospect", wi = 0
+  // The words arrive the way a real call brings them: on each page's own socket (old pages) and through the app's call
+  // socket (coach.send, what the live session forwards). Each page reads one of the two, never both.
+  while (Date.now() < end) { n++; const u = { type: "utterance", callSessionId: id, seq: q++, speaker: spk, text: WORDS.slice(wi, wi + (n % 12 || 12)).join(" "), isFinal: n % 12 === 0 }; bcast(u); await send(u).catch(() => {}); if (n % 12 === 0) { spk = spk === "prospect" ? "rep" : "prospect"; wi = (wi + 7) % 20 } await wait(200) }
+  const talk = cpuDelta(c0, cpuNow(), TALK), talkWin = winDelta(w0, winCpu(P.all), TALK)
+  await wait(600)
+  const lines = P.track ? await inPage(P.track, `[...document.querySelectorAll('[data-testid="de-transcript"] div')].map((d) => d.textContent).filter(Boolean).slice(-3)`).catch((e) => String(e)) : null
+  const bars = P.track ? await inPage(P.track, `[...document.querySelectorAll('[data-testid="de-listening"] span')].map((s) => getComputedStyle(s).animationName).join(",")`).catch(() => null) : null
+  let sent = null
+  if (P.card) sent = await inPage(P.card, `(() => { const b = window.qmoDemoEngine; if (!b || !b.callFeed || !b.sendCall) return "no feed"; b.sendCall({ type: "demo_engine.window", callSessionId: ${JSON.stringify(id)}, event: { kind: "hotkey", action: "perf" } }); b.sendCall({ type: "subscribe_call", callSessionId: ${JSON.stringify(id)} }); b.sendCall({ type: "demo_engine.window", callSessionId: "cs-other", event: { kind: "hotkey", action: "x" } }); return "sent" })()`).catch((e) => String(e))
+  await wait(500)
+  const r = { label, page, windows: P.all.length, pageSockets, idle, talk, idleWin, talkWin, trackLines: lines, trackBars: bars, sent, outbound, resync }
+  res.info[`perf ${label}`] = r; log("PERF", JSON.stringify(r))
+  check(`perf ${label}: ${P.all.length} window(s), ${pageSockets} page socket(s), CPU idle ${idle.total}% talking ${talk.total}% (all Qmo processes, % of one core); left window talking ${talkWin.track}%, card ${talkWin.card}%`, true, r)
+  const sh = shotOf(`perf-${label}`); try { for (const w of P.all) crop(sh, w.getBounds(), `perf-${label}-${viewOf(w) || "single"}`) } catch {}
   await endCall(id)
+  main.webContents.send = send0
+  return r
 }
 const HAS_PERF = fs.existsSync(path.join(HARNESS, "page-perf.js"))
 
@@ -336,7 +353,26 @@ async function run() {
   await back.loadURL("data:text/html," + encodeURIComponent(MEETING))
   back.showInactive(); await wait(1500)
   base = shotOf("base")
-  if (PERF) { await perfScenario(process.env.PERF_LABEL || "run"); return }
+  if (PERF) {
+    const pages = ["page-old.js", "page-fix.js"].filter((f) => fs.existsSync(path.join(HARNESS, f)))
+    if (!pages.length) { await perfScenario(process.env.PERF_LABEL || "run", HAS_PERF ? "page-perf.js" : "page.js"); return }
+    const out = {}
+    for (const pg of pages) out[pg] = await perfScenario(pg.replace(/\.js$/, ""), pg)
+    const o = out["page-old.js"], f = out["page-fix.js"]
+    if (o && f) {
+      const both = (x) => Math.round(((x.track || 0) + (x.card || 0)) * 10) / 10
+      res.info.G = { oldTalk: o.talk.total, fixTalk: f.talk.total, oldIdle: o.idle.total, fixIdle: f.idle.total, oldLeftTalk: o.talkWin.track, fixLeftTalk: f.talkWin.track, oldCardTalk: o.talkWin.card, fixCardTalk: f.talkWin.card, oldSockets: o.pageSockets, fixSockets: f.pageSockets }
+      check("G new page: the two windows open no call socket of their own (the app's socket feeds them)", f.pageSockets === 0, { old: o.pageSockets, fix: f.pageSockets })
+      check("G new page: the left window still shows the live transcript (words through the app's socket)", Array.isArray(f.trackLines) && f.trackLines.length > 0, f.trackLines)
+      check("G new page: a window event goes out once on the app's socket, nothing else and no other call", f.sent === "sent" && f.outbound === 1, { sent: f.sent, outbound: f.outbound })
+      check("G new page: the left window's listening bars do not animate", typeof f.trackBars === "string" && !/deWave/.test(f.trackBars), f.trackBars)
+      check("G new page: a window that starts listening asks the call's state again (resync)", f.resync >= 1, f.resync)
+      check("G while the prospect talks the left window uses less CPU than before", (f.talkWin.track || 0) < (o.talkWin.track || 0), { old: o.talkWin, fix: f.talkWin })
+      check("G while the prospect talks both windows together use less CPU than before", both(f.talkWin) < both(o.talkWin), { old: both(o.talkWin), fix: both(f.talkWin) })
+      check("G all Qmo processes while talking: no heavier than before (+2 points noise)", f.talk.total <= o.talk.total + 2, { old: o.talk, fix: f.talk })
+    }
+    return
+  }
   await twoWindows()
 }
 
